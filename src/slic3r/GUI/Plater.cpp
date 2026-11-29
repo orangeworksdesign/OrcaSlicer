@@ -5888,6 +5888,10 @@ void Sidebar::delete_filament(size_t filament_id, int replace_filament_id) {
         return;
 
     bool is_mixed = (filament_id >= p->combos_filament.size());
+    // Orca: Never below one physical filament per tool, which update_multi_material_filament_presets() would pad back.
+    if (! is_mixed && ! should_show_SEMM_buttons() &&
+        p->combos_filament.size() <= size_t(std::max(1, wxGetApp().preset_bundle->get_printer_extruder_count())))
+        return;
 
     if (!is_mixed) {
         if (wxGetApp().preset_bundle->is_the_only_edited_filament(filament_id) || (filament_id == 0)) {
@@ -6632,8 +6636,11 @@ void Sidebar::show_SEMM_buttons()
     bool is_multi  = single_or_bbl && is_multi_material;  // MULTI MATERIAL WITH SINGLE EXTRUDER
     bool is_fixed  = !is_single && !is_multi;             // MULTI EXTRUDER / TOOLCHANGER / IDEX WITH FIXED MATERIAL
 
+    // Orca: A printer with a filament per tool (toolchanger, IDEX, multi extruder) keeps one filament per tool, see
+    // PresetBundle::min_filament_count(), but can drop the ones beyond, e.g. left from a project for another printer.
+    const size_t min_filaments = size_t(std::max(1, wxGetApp().preset_bundle->get_printer_extruder_count()));
     p->m_bpButton_add_filament->Show(single_or_bbl);
-    p->m_bpButton_del_filament->Show(is_multi);
+    p->m_bpButton_del_filament->Show(is_multi || (is_fixed && p->combos_filament.size() > min_filaments));
     p->m_flushing_volume_btn->Show(  is_multi);
 
     if (is_multi) {
