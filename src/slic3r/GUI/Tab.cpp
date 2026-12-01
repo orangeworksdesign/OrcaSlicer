@@ -8746,6 +8746,26 @@ wxSizer* Tab::compatible_widget_create(wxWindow* parent, PresetDependencies &dep
     return sizer;
 }
 
+void TabPrinter::set_extruder_nozzle_diameter(int extruder_id, double diameter)
+{
+    if (extruder_id < 0)
+        extruder_id = 0;
+    auto *nozzles = m_config->option<ConfigOptionFloats>("nozzle_diameter");
+    if (nozzles == nullptr || size_t(extruder_id) >= nozzles->size() || diameter <= 0. ||
+        std::abs(nozzles->values[size_t(extruder_id)] - diameter) < EPSILON)
+        return;
+    // The line widths set in mm stay meant for the nozzles the tools had when a nozzle was first changed here.
+    auto *reference = m_config->option<ConfigOptionFloats>("nozzle_diameter_reference", true);
+    if (reference->values.empty())
+        reference->values = nozzles->values;
+    nozzles->values[size_t(extruder_id)] = diameter;
+
+    update_dirty();
+    reload_config();
+    on_value_change((boost::format("nozzle_diameter#%1%") % extruder_id).str(), diameter);
+    update();
+}
+
 void TabPrinter::set_extruder_volume_type(int extruder_id, NozzleVolumeType type)
 {
     // -1 means single extruder, so we should default use extruder id 0

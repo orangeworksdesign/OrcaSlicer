@@ -488,6 +488,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             || opt_key == "print_plugin_config_overrides"
             || opt_key == "initial_layer_print_height"
             || opt_key == "nozzle_diameter"
+            || opt_key == "nozzle_diameter_reference"
             || opt_key == "filament_shrink"
             || opt_key == "filament_shrinkage_compensation_z"
             || opt_key == "resolution"
@@ -3254,11 +3255,12 @@ Flow Print::brim_flow() const
        The same logic should be applied to the code that selects the extruder during G-code
        generation as well. */
     const int brim_filament = m_objects.front()->config().brim_filament_id.value;
+    const int filament      = brim_filament > 0 ? brim_filament : m_print_regions.front()->config().outer_wall_filament_id.value;
     return Flow::new_from_config_width(
         frPerimeter,
         // Flow::new_from_config_width takes care of the percent to value substitution
-		width,
-        (float)nozzle_diameter_for_filament(m_config, brim_filament > 0 ? brim_filament : m_print_regions.front()->config().outer_wall_filament_id.value, this->is_BBL_printer()),
+		width_for_nozzle(width, m_config, filament, this->is_BBL_printer()),
+        (float)nozzle_diameter_for_filament(m_config, filament, this->is_BBL_printer()),
 		(float)this->skirt_first_layer_height());
 }
 
@@ -3275,12 +3277,13 @@ Flow Print::skirt_flow() const
        extruders and take the one with, say, the smallest index;
        The same logic should be applied to the code that selects the extruder during G-code
        generation as well. */
+    const int filament = m_objects.empty() ? 0 : m_objects.front()->config().support_filament.value;
     return Flow::new_from_config_width(
         frPerimeter,
         // Flow::new_from_config_width takes care of the percent to value substitution
-        width,
+        width_for_nozzle(width, m_config, filament, this->is_BBL_printer()),
         // ORCA: resolve the actual nozzle the support filament is printed with (dual-nozzle printers).
-        (float)nozzle_diameter_for_filament(m_config, m_objects.empty() ? 0 : m_objects.front()->config().support_filament, this->is_BBL_printer()),
+        (float)nozzle_diameter_for_filament(m_config, filament, this->is_BBL_printer()),
         (float)this->skirt_first_layer_height());
 }
 

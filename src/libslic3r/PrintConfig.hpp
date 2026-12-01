@@ -2117,6 +2117,7 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionPoint,              best_object_pos))
     ((ConfigOptionFloats,             slow_down_min_speed))
     ((ConfigOptionFloats,             nozzle_diameter))
+    ((ConfigOptionFloats,             nozzle_diameter_reference))
     ((ConfigOptionBool,               reduce_infill_retraction))
     ((ConfigOptionBool,               ooze_prevention))
     ((ConfigOptionString,             filename_format))
@@ -2825,6 +2826,9 @@ static bool has_zero_flush_volume_for_used_filaments(const std::vector<T> &fv_ma
 size_t get_extruder_index(const GCodeConfig& config, unsigned int filament_id);
 
 double nozzle_diameter_for_filament(const PrintConfig& config, int filament_id, bool is_bbl_printer);
+// Orca: A line width set in mm, scaled for the nozzle of the tool printing the filament when that differs from the
+// nozzle the width is meant for (nozzle_diameter_reference). Widths in percent and automatic ones are returned as is.
+ConfigOptionFloatOrPercent width_for_nozzle(const ConfigOptionFloatOrPercent& width, const PrintConfig& config, int filament_id, bool is_bbl_printer);
 
 // physical_extruder_map has one entry per LOGICAL extruder -- the index space of
 // nozzle_diameter -- with each value a physical extruder index. It is NOT derivable from

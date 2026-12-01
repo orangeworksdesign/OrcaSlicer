@@ -145,13 +145,33 @@ size_t get_extruder_index(const GCodeConfig& config, unsigned int filament_id)
     return 0;
 }
 
-double nozzle_diameter_for_filament(const PrintConfig& config, int filament_id, bool is_bbl_printer)
+// 1 based extruder printing the 1 based filament, 0 or below for the first one.
+static int extruder_for_filament(const PrintConfig& config, int filament_id, bool is_bbl_printer)
 {
     int extruder = filament_id;
     if (is_bbl_printer && config.nozzle_diameter.size() > 1 &&
         filament_id >= 1 && static_cast<size_t>(filament_id - 1) < config.filament_map.size())
         extruder = config.filament_map.get_at(filament_id - 1);
-    return config.nozzle_diameter.get_at(extruder - 1);
+    return extruder;
+}
+
+double nozzle_diameter_for_filament(const PrintConfig& config, int filament_id, bool is_bbl_printer)
+{
+    return config.nozzle_diameter.get_at(extruder_for_filament(config, filament_id, is_bbl_printer) - 1);
+}
+
+ConfigOptionFloatOrPercent width_for_nozzle(const ConfigOptionFloatOrPercent& width, const PrintConfig& config, int filament_id, bool is_bbl_printer)
+{
+    if (width.percent || width.value <= 0. || config.nozzle_diameter_reference.values.empty())
+        return width;
+    const int    extruder  = extruder_for_filament(config, filament_id, is_bbl_printer);
+    const double nozzle    = config.nozzle_diameter.get_at(extruder - 1);
+    const double reference = config.nozzle_diameter_reference.get_at(extruder - 1);
+    if (reference <= 0. || nozzle <= 0. || std::abs(nozzle - reference) < EPSILON)
+        return width;
+    ConfigOptionFloatOrPercent out = width;
+    out.value *= nozzle / reference;
+    return out;
 }
 
 ConfigOptionInts effective_physical_extruder_map(const ConfigOptionInts* explicit_pem, int nozzle_count)
@@ -5969,6 +5989,16 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->max = 100;
     def->set_default_value(new ConfigOptionFloats { 0.4 });
+
+    // Orca: Not edited on a settings page. The sidebar records the nozzles of the tools when one of them is first changed
+    // there, so the line widths set in mm, meant for those nozzles, scale to the new one, see width_for_nozzle().
+    def = this->add("nozzle_diameter_reference", coFloats);
+    def->label = L("Reference nozzle diameter");
+    def->tooltip = L("The nozzle diameters the line widths set in millimeters are meant for. A tool with another nozzle "
+                     "scales them by the ratio of the diameters. Empty to use the line widths as set.");
+    def->sidetext = L("mm");	// millimeters, CIS languages need translation
+    def->mode = comDevelop;
+    def->set_default_value(new ConfigOptionFloats {});
 
     def = this->add("notes", coString);
     def->label = L("Configuration notes");
@@ -12911,7 +12941,9 @@ std::map<std::string, std::string> validate(const FullPrintConfig &cfg, bool und
             "skeleton_infill_line_width"};
         for (size_t i = 0; i < sizeof(widths) / sizeof(widths[i]); ++ i) {
             std::string key(widths[i]);
-            double abs_width = cfg.get_abs_value(key, max_nozzle_diameter);
+            // Orca: a bridge width in percent is of each tool's own nozzle, so it is checked on the smallest one, which
+            // it must not exceed. Of the largest, 100% failed on any printer with mixed nozzles.
+            double abs_width = cfg.get_abs_value(key, key == "bridge_line_width" ? min_nozzle_diameter : max_nozzle_diameter);
             double allowed_max = (key == "bridge_line_width") ? min_nozzle_diameter : MAX_LINE_WIDTH_MULTIPLIER * max_nozzle_diameter;
             if (abs_width > allowed_max) {
                 if (key == "bridge_line_width")

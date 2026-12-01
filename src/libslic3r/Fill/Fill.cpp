@@ -1132,12 +1132,14 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 				//get locked region param
 				if (params.pattern == ipLockedZag){
 					const PrintObject *object = layerm.layer()->object();
-					auto nozzle_diameter = float(nozzle_diameter_for_filament(object->print()->config(), layerm.region().extruder(extrusion_role), object->print()->is_BBL_printer()));
-					Flow skin_flow = params.bridge ? params.flow : Flow::new_from_config_width(extrusion_role, region_config.skin_infill_line_width, nozzle_diameter, float((surface.thickness == -1) ? layer.height : surface.thickness));
+					const int  lock_filament   = int(layerm.region().extruder(extrusion_role));
+					const auto &lock_config    = object->print()->config();
+					auto nozzle_diameter = float(nozzle_diameter_for_filament(lock_config, lock_filament, object->print()->is_BBL_printer()));
+					Flow skin_flow = params.bridge ? params.flow : Flow::new_from_config_width(extrusion_role, width_for_nozzle(region_config.skin_infill_line_width, lock_config, lock_filament, object->print()->is_BBL_printer()), nozzle_diameter, float((surface.thickness == -1) ? layer.height : surface.thickness));
 					//add skin flow
 					append_flow_param(lock_param.skin_flow_params, skin_flow, surface.expolygon);
 
-					Flow skeleton_flow = params.bridge ? params.flow : Flow::new_from_config_width(extrusion_role, region_config.skeleton_infill_line_width, nozzle_diameter, float((surface.thickness == -1) ? layer.height : surface.thickness)) ;
+					Flow skeleton_flow = params.bridge ? params.flow : Flow::new_from_config_width(extrusion_role, width_for_nozzle(region_config.skeleton_infill_line_width, lock_config, lock_filament, object->print()->is_BBL_printer()), nozzle_diameter, float((surface.thickness == -1) ? layer.height : surface.thickness)) ;
 					// add skeleton flow
 					append_flow_param(lock_param.skeleton_flow_params, skeleton_flow, surface.expolygon);
 

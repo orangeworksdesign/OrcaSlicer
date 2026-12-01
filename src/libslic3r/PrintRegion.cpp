@@ -57,8 +57,10 @@ Flow PrintRegion::flow(const PrintObject &object, FlowRole role, double layer_he
     
     // Get the configured nozzle_diameter for the extruder associated to the flow role requested.
     // Here this->extruder(role) - 1 may underflow to MAX_INT, but then the get_at() will follback to zero'th element, so everything is all right.
-    auto nozzle_diameter = float(nozzle_diameter_for_filament(print_config, filament_id > 0 ? filament_id : this->extruder(role), object.print()->is_BBL_printer()));
-    return Flow::new_from_config_width(role, config_width, nozzle_diameter, float(layer_height));
+    const int filament = filament_id > 0 ? int(filament_id) : int(this->extruder(role));
+    auto nozzle_diameter = float(nozzle_diameter_for_filament(print_config, filament, object.print()->is_BBL_printer()));
+    return Flow::new_from_config_width(role, width_for_nozzle(config_width, print_config, filament, object.print()->is_BBL_printer()),
+                                       nozzle_diameter, float(layer_height));
 }
 
 coordf_t PrintRegion::nozzle_dmr_avg(const PrintConfig &print_config) const

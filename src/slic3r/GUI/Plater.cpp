@@ -787,6 +787,10 @@ struct ExtruderGroup : StaticBox
 
         Label *    prefix         = nullptr;
         Label *    diameter_label = nullptr; // read-only nozzle diameter of this extruder
+        // Orca: the nozzle diameter of this tool, editable in place of diameter_label. Changing it edits the printer
+        // preset's nozzle_diameter for this tool only, so the printer and process presets stay selected.
+        ComboBox *          diameter        = nullptr;
+        std::vector<double> diameter_values; // the diameters listed in `diameter`, in its order
         ComboBox * flow           = nullptr;
     };
 
@@ -859,6 +863,7 @@ struct ExtruderGroup : StaticBox
         for (const NozzleRow &row : rows) {
             row.prefix->SetFont(NozzleRow::prefix_font());
             row.diameter_label->SetFont(NozzleRow::diameter_font());
+            row.diameter->Rescale();
             row.flow->Rescale();
         }
         update_row_widths();
@@ -1694,6 +1699,25 @@ ExtruderGroup::NozzleRow ExtruderGroup::create_nozzle_row()
     row.diameter_label->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#363636")));
     row.diameter_label->Hide();
 
+    // Orca: change this tool's nozzle without switching the printer preset, which would also drop the process preset.
+    auto combo_dia = new ComboBox(this, wxID_ANY, wxString(""), wxDefaultPosition, wxSize(FromDIP(64), -1), 0, nullptr, wxCB_READONLY);
+    combo_dia->GetDropDown().SetUseContentWidth(true);
+    combo_dia->SetToolTip(_L("Nozzle diameter of this tool"));
+    combo_dia->Hide();
+    combo_dia->Bind(wxEVT_COMBOBOX, [this, row_index](wxCommandEvent &evt) {
+        const NozzleRow &row = rows[row_index];
+        const int        sel = evt.GetInt();
+        if (sel < 0 || size_t(sel) >= row.diameter_values.size())
+            return;
+        const int index = nozzle_row_count > 1 ? int(row_index) : std::max(group_index, 0);
+        if (auto *printer_tab = dynamic_cast<TabPrinter *>(wxGetApp().get_tab(Preset::TYPE_PRINTER)))
+            printer_tab->set_extruder_nozzle_diameter(index, row.diameter_values[size_t(sel)]);
+        if (const auto *nozzles = wxGetApp().preset_bundle->printers.get_edited_preset().config.option<ConfigOptionFloats>("nozzle_diameter"))
+            SetRowDiameters(nozzles->values);
+    });
+    row.diameter = combo_dia;
+    use_nozzle_row_font(combo_dia);
+
     auto combo_flow = new ComboBox(this, wxID_ANY, wxString(""), wxDefaultPosition, wxDefaultSize, 0, nullptr, wxCB_READONLY);
     combo_flow->GetDropDown().SetUseContentWidth(true);
     combo_flow->Bind(wxEVT_COMBOBOX, [this, row_index, combo_flow](wxCommandEvent &evt) {
@@ -1720,6 +1744,7 @@ ExtruderGroup::NozzleRow ExtruderGroup::create_nozzle_row()
     if (row_index == 0)
         row_sizer->Add(combo_diameter, 1, wxRIGHT, FromDIP(5));
     row_sizer->Add(row.diameter_label, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
+    row_sizer->Add(row.diameter, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
     row_sizer->Add(row.flow, 1);
     // Row-major: T1 T2 on the first line, T3 T4 on the second, and so on.
     row_columns[row_index % 2]->Add(row_sizer, 0, wxEXPAND | wxBOTTOM, FromDIP(5));
@@ -1747,11 +1772,28 @@ void ExtruderGroup::update_row_widths()
 
 void ExtruderGroup::SetRowDiameters(const std::vector<double> &diameters)
 {
+    // Orca: the common nozzle sizes, plus the tool's own if it is another.
+    static const std::vector<double> common_diameters { 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.2 };
     for (size_t i = 0; i < std::min(nozzle_row_count, diameters.size()); ++i) {
         // Spelled like the calibration dialogs spell a nozzle diameter, "0.4 mm".
         const wxString text = from_u8(get_diameter_string(diameters[i]));
         rows[i].diameter_label->SetLabelText(text);
         rows[i].diameter_label->SetToolTip(text + " mm");
+
+        NozzleRow &row = rows[i];
+        row.diameter_values = common_diameters;
+        if (std::none_of(row.diameter_values.begin(), row.diameter_values.end(), [&](double d) { return std::abs(d - diameters[i]) < EPSILON; })) {
+            row.diameter_values.push_back(diameters[i]);
+            std::sort(row.diameter_values.begin(), row.diameter_values.end());
+        }
+        row.diameter->Clear();
+        int selection = -1;
+        for (size_t j = 0; j < row.diameter_values.size(); ++j) {
+            row.diameter->Append(from_u8(get_diameter_string(row.diameter_values[j])));
+            if (std::abs(row.diameter_values[j] - diameters[i]) < EPSILON)
+                selection = int(j);
+        }
+        row.diameter->SetSelection(selection);
     }
     update_row_widths();
     Layout();
@@ -1772,12 +1814,15 @@ void ExtruderGroup::SetNozzleRowCount(size_t count)
         if (i >= rows.size())
             rows.push_back(create_nozzle_row());
         rows[i].prefix->Show(row_count > 1);
-        rows[i].diameter_label->Show(group_index < 0); // the dual left/right cards show combo_diameter
+        // Orca: the dual left/right cards show combo_diameter, the others an editable diameter per tool.
+        rows[i].diameter_label->Hide();
+        rows[i].diameter->Show(group_index < 0);
         // The flow combo's own visibility is decided with its choices, see update_extruder_variant.
     }
     for (size_t i = row_count; i < rows.size(); ++i) {
         rows[i].prefix->Hide();
         rows[i].diameter_label->Hide();
+        rows[i].diameter->Hide();
         rows[i].flow->Hide();
     }
 

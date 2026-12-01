@@ -785,6 +785,9 @@ public:
 	bool 		supports_printer_technology(const PrinterTechnology /* tech */) const override { return true; }
 
 	void		set_extruder_volume_type(int extruder_id, NozzleVolumeType type);
+	// Orca: Change the nozzle diameter of one tool from the sidebar, keeping the line widths set in mm meant for the
+	// nozzles before the first such change (nozzle_diameter_reference).
+	void		set_extruder_nozzle_diameter(int extruder_id, double diameter);
 	void		on_value_change(const std::string& opt_key, const boost::any& value) override;
 
 	wxSizer*	create_bed_shape_widget(wxWindow* parent);

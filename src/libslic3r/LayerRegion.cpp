@@ -62,8 +62,9 @@ Flow LayerRegion::bridging_flow(FlowRole role, bool thick_bridge, unsigned int f
     const PrintObject       &print_object   = *this->layer()->object();
     Flow bridge_flow;
     // Here this->extruder(role) - 1 may underflow to MAX_INT, but then the get_at() will fall back to zero'th element, so everything is all right.
-    auto nozzle_diameter = float(nozzle_diameter_for_filament(print_object.print()->config(), filament_id > 0 ? filament_id : region.extruder(role), print_object.print()->is_BBL_printer()));
-    const ConfigOptionFloatOrPercent& bridge_width_opt = region_config.bridge_line_width;
+    const int  filament        = filament_id > 0 ? int(filament_id) : int(region.extruder(role));
+    auto nozzle_diameter = float(nozzle_diameter_for_filament(print_object.print()->config(), filament, print_object.print()->is_BBL_printer()));
+    const ConfigOptionFloatOrPercent  bridge_width_opt = width_for_nozzle(region_config.bridge_line_width, print_object.print()->config(), filament, print_object.print()->is_BBL_printer());
     const double                      bridge_width      = bridge_width_opt.get_abs_value(nozzle_diameter);
     const bool                        has_bridge_width  = bridge_width > 0.;
     const double                      bridge_flow_ratio = region_config.bridge_flow;
