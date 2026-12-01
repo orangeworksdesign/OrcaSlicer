@@ -1594,6 +1594,36 @@ TEST_CASE("Saving another preset over a synced user preset keeps its cloud profi
     CHECK_FALSE(boost::filesystem::exists(base_dir / "Mine.info"));
 }
 
+TEST_CASE("A new filament preset is compatible with all printers unless its printers were edited", "[Preset]")
+{
+    ScopedTemporaryDir temp_dir;
+    PresetCollection   filaments(Preset::TYPE_FILAMENT, Preset::filament_options(),
+                                 static_cast<const PrintRegionConfig &>(FullPrintConfig::defaults()));
+    PresetsConfigSubstitutions substitutions;
+    filaments.load_presets(temp_dir.path().string(), PRESET_FILAMENT_NAME, substitutions, ForwardCompatibilitySubstitutionRule::Disable);
+    Preset &base = add_inmemory_preset(filaments, "Base PLA @Printer A");
+    base.is_system = true;
+    base.config.option<ConfigOptionStrings>("compatible_printers", true)->values         = { "Printer A" };
+    base.config.option<ConfigOptionString>("compatible_printers_condition", true)->value = "nozzle_diameter[0]==0.4";
+
+    SECTION("copied as is") {
+        filaments.select_preset_by_name("Base PLA @Printer A", true);
+        filaments.save_current_preset("My PLA");
+        const Preset *saved = filaments.find_preset("My PLA", false, true);
+        REQUIRE(saved != nullptr);
+        CHECK(saved->config.option<ConfigOptionStrings>("compatible_printers")->values.empty());
+        CHECK(saved->config.option<ConfigOptionString>("compatible_printers_condition")->value.empty());
+    }
+    SECTION("with its printers edited") {
+        filaments.select_preset_by_name("Base PLA @Printer A", true);
+        filaments.get_edited_preset().config.option<ConfigOptionStrings>("compatible_printers")->values = { "Printer B" };
+        filaments.save_current_preset("My PLA");
+        const Preset *saved = filaments.find_preset("My PLA", false, true);
+        REQUIRE(saved != nullptr);
+        CHECK(saved->config.option<ConfigOptionStrings>("compatible_printers")->values == std::vector<std::string>{ "Printer B" });
+    }
+}
+
 TEST_CASE("A cloud update that gives a root user preset a parent leaves no copy of it in base", "[Preset]")
 {
     auto make_collection = [] {

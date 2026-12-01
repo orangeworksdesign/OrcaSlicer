@@ -3530,7 +3530,26 @@ void PresetCollection::save_current_preset(const std::string &new_name, bool det
         }
     } else {
         // Creating a new preset.
+        // Orca: A new filament preset works with every printer and nozzle ("All" under Dependencies), unless its compatible
+        // printers were edited before saving: copies of a printer's filament would otherwise keep that printer's list.
+        bool all_printers = false;
+        if (m_type == Preset::TYPE_FILAMENT) {
+            auto same = [&curr_preset](const Preset &source, const char *key) {
+                const ConfigOption *a = source.config.option(key);
+                const ConfigOption *b = curr_preset.config.option(key);
+                return (a == nullptr || b == nullptr) ? a == b : *a == *b;
+            };
+            auto source = this->find_preset_internal(curr_preset.name);
+            all_printers = source == m_presets.end() || source->name != curr_preset.name ||
+                           (same(*source, "compatible_printers") && same(*source, "compatible_printers_condition"));
+        }
         Preset       &preset   = *m_presets.insert(it, curr_preset);
+        if (all_printers) {
+            if (auto *opt = preset.config.opt<ConfigOptionStrings>("compatible_printers", false))
+                opt->values.clear();
+            if (auto *opt = preset.config.opt<ConfigOptionString>("compatible_printers_condition", false))
+                opt->value.clear();
+        }
         std::string  &inherits = preset.inherits();
         std::string   old_name = preset.name;
         preset.name = new_name;
