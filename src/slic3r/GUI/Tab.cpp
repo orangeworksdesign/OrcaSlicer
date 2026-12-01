@@ -8351,15 +8351,8 @@ bool Tab::save_preset(std::string name /*= ""*/, bool detach, bool save_to_proje
     // Saving under the name of another existing preset replaces it with a preset made afresh, as a new name does.
     const bool made_afresh = !exist_preset || name != curr_preset_name;
 
-    // Orca: check if compatible_printers exists and is not empty, set it to the current printer if it is empty
-    // Ensures that custom filaments based on system are not accidentally allowed for all printers
-    // Can still be set for all after creation
-    if (m_presets->type() == Preset::TYPE_FILAMENT && made_afresh && edited_preset.is_system) {
-        Preset* _curr_printer = const_cast<Preset*>(&wxGetApp().preset_bundle->printers.get_selected_preset_base());
-        ConfigOptionStrings* compatible_printers = m_config->option<ConfigOptionStrings>("compatible_printers");
-        if (nullptr != _curr_printer && compatible_printers && compatible_printers->values.empty())
-            compatible_printers->values.push_back(_curr_printer->name);
-    }
+    // Orca: A new filament preset is compatible with every printer unless its compatible printers were edited, see
+    // PresetCollection::save_current_preset().
 
     // Save the preset into Slic3r::data_dir / presets / section_name / preset_name.json
     m_presets->save_current_preset(name, detach, save_to_project, nullptr);
@@ -8411,6 +8404,9 @@ bool Tab::save_preset(std::string name /*= ""*/, bool detach, bool save_to_proje
         update_ui_items_related_on_parent_preset(m_presets->get_selected_preset_parent());
 
     update_changed_ui();
+    // Orca: Saving a new filament preset may have reset its compatible printers to all of them.
+    if (m_compatible_printers.checkbox)
+        compatible_widget_reload(m_compatible_printers);
 
     /* If filament preset is saved for multi-material printer preset,
      * there are cases when filament comboboxs are updated for old (non-modified) colors,
