@@ -1714,6 +1714,7 @@ ExtruderGroup::NozzleRow ExtruderGroup::create_nozzle_row()
             printer_tab->set_extruder_nozzle_diameter(index, row.diameter_values[size_t(sel)]);
         if (const auto *nozzles = wxGetApp().preset_bundle->printers.get_edited_preset().config.option<ConfigOptionFloats>("nozzle_diameter"))
             SetRowDiameters(nozzles->values);
+        wxGetApp().sidebar().update_filament_nozzle_warnings();
     });
     row.diameter = combo_dia;
     use_nozzle_row_font(combo_dia);
@@ -1734,6 +1735,7 @@ ExtruderGroup::NozzleRow ExtruderGroup::create_nozzle_row()
             plater->update_filament_volume_map(index, static_cast<int>(volume_type));
             plater->update_machine_sync_status();
         }
+        wxGetApp().sidebar().update_filament_nozzle_warnings();
     });
     combo_flow->SetToolTip(_L_CONTEXT("Flow", "Nozzle Flow"));
     row.flow = combo_flow;
@@ -3816,6 +3818,12 @@ void Sidebar::init_filament_combo(PlaterPresetComboBox **combo, const int filame
     });
     combobox->edit_btn = edit_btn;
 
+    // Orca: shown when the nozzle printing the filament misses its requirements, see update_filament_nozzle_warnings().
+    ScalableButton *warning_btn = new ScalableButton(p->m_panel_filament_content, wxID_ANY, "exclamation");
+    warning_btn->Hide();
+    combobox->warning_btn = warning_btn;
+    combo_and_btn_sizer->Add(warning_btn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(2));
+
     combo_and_btn_sizer->Add(edit_btn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::ElementSpacing()) - FromDIP(2)); // ElementSpacing - 2 (from combo box))
 
     combo_and_btn_sizer->AddSpacer(FromDIP(SidebarProps::ContentMargin()));
@@ -4233,7 +4241,41 @@ void Sidebar::update_presets(Preset::Type preset_type)
     // Synchronize config.ini with the current selections.
     wxGetApp().preset_bundle->export_selections(*wxGetApp().app_config);
 
+    update_filament_nozzle_warnings();
+
     BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << boost::format(": exit.");
+}
+
+void Sidebar::update_filament_nozzle_warnings()
+{
+    if (! p || p->combos_filament.empty())
+        return;
+    DynamicPrintConfig config;
+    try {
+        config = wxGetApp().preset_bundle->full_config();
+    } catch (const std::exception &) {
+        return;
+    }
+    bool changed = false;
+    for (size_t i = 0; i < p->combos_filament.size(); ++i) {
+        PlaterPresetComboBox *combo = p->combos_filament[i];
+        if (combo == nullptr || combo->warning_btn == nullptr)
+            continue;
+        const std::vector<std::string> issues = filament_nozzle_issues(config, i);
+        wxString tooltip;
+        for (const std::string &issue : issues)
+            tooltip += (tooltip.empty() ? wxString() : wxString("\n")) + format_wxstr(_L("Filament %1% %2%."), i + 1, from_u8(issue));
+        const bool show = ! issues.empty();
+        if (combo->warning_btn->IsShown() != show) {
+            combo->warning_btn->Show(show);
+            changed = true;
+        }
+        combo->warning_btn->SetToolTip(tooltip);
+    }
+    if (changed) {
+        p->m_panel_filament_content->Layout();
+        Layout();
+    }
 }
 
 //BBS
@@ -22303,6 +22345,9 @@ void Plater::on_config_change(const DynamicPrintConfig &config)
 
     if (update_scheduled)
         update();
+
+    // Orca: a filament's nozzle requirements, the printer's nozzles or their flow type may have changed.
+    sidebar().update_filament_nozzle_warnings();
 
     if (p->main_frame->is_loaded()) {
         this->p->schedule_background_process();

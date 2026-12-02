@@ -5168,6 +5168,13 @@ void TabFilament::build()
         option.opt.full_width = true;
         optgroup->append_single_option_line(option, "material_dependencies#process-condition");
 
+        // Orca: not met, these only warn (next to the filament in the sidebar and when slicing).
+        optgroup = page->new_optgroup(L("Nozzle requirements"), "param_dependencies_printers");
+        optgroup->append_single_option_line("filament_requires_hardened_nozzle", "material_dependencies#nozzle-requirements", 0);
+        optgroup->append_single_option_line("filament_requires_high_flow", "material_dependencies#nozzle-requirements", 0);
+        optgroup->append_single_option_line("filament_min_nozzle_diameter", "material_dependencies#nozzle-requirements", 0);
+        optgroup->append_single_option_line("filament_max_nozzle_diameter", "material_dependencies#nozzle-requirements", 0);
+
     page = add_options_page(L("Notes"), "custom-gcode_note"); // ORCA: icon only visible on placeholders
         optgroup = page->new_optgroup(L("Notes"),"note", 0);
         optgroup->label_width = 0;

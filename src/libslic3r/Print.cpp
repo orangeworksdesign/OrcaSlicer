@@ -2174,6 +2174,11 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
     if (m_objects.empty())
         return {std::string()};
 
+    // Orca: A filament on a nozzle it is not meant for is the user's call: warn, still slice.
+    for (unsigned int filament_idx : extruders)
+        for (const std::string &issue : filament_nozzle_issues(this->full_print_config(), filament_idx))
+            warn((boost::format(_u8L("Filament %1% %2%.")) % (filament_idx + 1) % issue).str(), "filament_type");
+
     if (extruders.empty())
         return { L("No extrusions under current settings.") };
 

@@ -160,6 +160,56 @@ double nozzle_diameter_for_filament(const PrintConfig& config, int filament_id, 
     return config.nozzle_diameter.get_at(extruder_for_filament(config, filament_id, is_bbl_printer) - 1);
 }
 
+int extruder_for_filament_slot(const DynamicPrintConfig& config, size_t filament_idx)
+{
+    const auto *nozzles = config.option<ConfigOptionFloats>("nozzle_diameter");
+    const size_t num_nozzles = nozzles != nullptr ? nozzles->size() : 1;
+    if (num_nozzles <= 1 || config.opt_bool("single_extruder_multi_material"))
+        return 0;
+    // A filament per tool, unless there are more filaments than tools and a map assigns them.
+    const auto *filaments = config.option<ConfigOptionStrings>("filament_type");
+    const auto *map       = config.option<ConfigOptionInts>("filament_map");
+    if (filaments != nullptr && filaments->size() > num_nozzles && map != nullptr && filament_idx < map->size())
+        return std::clamp(map->values[filament_idx] - 1, 0, int(num_nozzles) - 1);
+    return int(std::min(filament_idx, num_nozzles - 1));
+}
+
+std::vector<std::string> filament_nozzle_issues(const DynamicPrintConfig& config, size_t filament_idx)
+{
+    std::vector<std::string> issues;
+    const int extruder = extruder_for_filament_slot(config, filament_idx);
+    auto bool_at = [&config, filament_idx](const char *key) {
+        const auto *opt = config.option<ConfigOptionBools>(key);
+        return opt != nullptr && ! opt->values.empty() && opt->get_at(filament_idx);
+    };
+    auto float_at = [&config](const char *key, size_t idx) {
+        const auto *opt = config.option<ConfigOptionFloats>(key);
+        return opt != nullptr && ! opt->values.empty() ? opt->get_at(idx) : 0.;
+    };
+    const double nozzle = float_at("nozzle_diameter", size_t(extruder));
+
+    // A nozzle of unknown type is not reported.
+    if (bool_at("filament_requires_hardened_nozzle"))
+        if (const auto *types = config.option<ConfigOptionEnumsGenericNullable>("nozzle_type");
+            types != nullptr && size_t(extruder) < types->size() && ! types->is_nil(size_t(extruder))) {
+            const auto type = NozzleType(types->values[size_t(extruder)]);
+            if (type != ntUndefine && type != ntHardenedSteel && type != ntTungstenCarbide)
+                issues.emplace_back((boost::format(_u8L("needs a hardened nozzle, T%1% does not have one")) % (extruder + 1)).str());
+        }
+    if (bool_at("filament_requires_high_flow"))
+        if (const auto *volumes = config.option<ConfigOptionEnumsGeneric>("nozzle_volume_type");
+            volumes != nullptr && size_t(extruder) < volumes->size()) {
+            const auto volume = NozzleVolumeType(volumes->values[size_t(extruder)]);
+            if (volume != nvtHighFlow && volume != nvtHybrid && volume != nvtTPUHighFlow)
+                issues.emplace_back((boost::format(_u8L("needs a high flow nozzle, T%1% has a standard one")) % (extruder + 1)).str());
+        }
+    if (const double min_nozzle = float_at("filament_min_nozzle_diameter", filament_idx); min_nozzle > 0. && nozzle + EPSILON < min_nozzle)
+        issues.emplace_back((boost::format(_u8L("needs a nozzle of at least %1% mm, T%2% has %3% mm")) % min_nozzle % (extruder + 1) % nozzle).str());
+    if (const double max_nozzle = float_at("filament_max_nozzle_diameter", filament_idx); max_nozzle > 0. && nozzle > max_nozzle + EPSILON)
+        issues.emplace_back((boost::format(_u8L("needs a nozzle of at most %1% mm, T%2% has %3% mm")) % max_nozzle % (extruder + 1) % nozzle).str());
+    return issues;
+}
+
 ConfigOptionFloatOrPercent width_for_nozzle(const ConfigOptionFloatOrPercent& width, const PrintConfig& config, int filament_id, bool is_bbl_printer)
 {
     if (width.percent || width.value <= 0. || config.nozzle_diameter_reference.values.empty())
@@ -3747,6 +3797,39 @@ void PrintConfigDef::init_fff_params()
     def->tooltip = L("Soluble material is commonly used to print supports and support interfaces.");
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBools { false });
+
+    // Orca: What the nozzle printing the filament must be. Not met, a warning is shown, the filament still prints.
+    def = this->add("filament_requires_hardened_nozzle", coBools);
+    def->label = L("Requires hardened nozzle");
+    def->tooltip = L("The filament is abrasive and needs a hardened steel or tungsten carbide nozzle. Printing it with "
+                     "another nozzle shows a warning; it still prints.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBools { false });
+
+    def = this->add("filament_requires_high_flow", coBools);
+    def->label = L("Requires high flow nozzle");
+    def->tooltip = L("The filament is meant for a high flow nozzle. Printing it with another nozzle shows a warning; it "
+                     "still prints.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBools { false });
+
+    def = this->add("filament_min_nozzle_diameter", coFloats);
+    def->label = L("Minimum nozzle diameter");
+    def->tooltip = L("The smallest nozzle the filament prints well with, for example for a filled filament that clogs "
+                     "small nozzles. Printing it with a smaller nozzle shows a warning; it still prints. 0 for no limit.");
+    def->sidetext = L("mm");	// millimeters, CIS languages need translation
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloats { 0. });
+
+    def = this->add("filament_max_nozzle_diameter", coFloats);
+    def->label = L("Maximum nozzle diameter");
+    def->tooltip = L("The largest nozzle the filament prints well with. Printing it with a larger nozzle shows a "
+                     "warning; it still prints. 0 for no limit.");
+    def->sidetext = L("mm");	// millimeters, CIS languages need translation
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloats { 0. });
 
     def           = this->add("filament_change_length", coFloats);
     def->label    = L("Filament ramming length");

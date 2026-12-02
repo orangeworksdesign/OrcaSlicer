@@ -197,6 +197,8 @@ public:
     ~PlaterPresetComboBox();
 
     ScalableButton* edit_btn { nullptr };
+    // Orca: warning that the filament's nozzle requirements are not met, see Sidebar::update_filament_nozzle_warnings().
+    ScalableButton* warning_btn { nullptr };
 
     // BBS
     wxButton* clr_picker { nullptr };

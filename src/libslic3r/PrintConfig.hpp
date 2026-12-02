@@ -1786,6 +1786,10 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloats,              filament_density))
     ((ConfigOptionStrings,             filament_type))
     ((ConfigOptionBools,               filament_soluble))
+    ((ConfigOptionBools,               filament_requires_hardened_nozzle))
+    ((ConfigOptionBools,               filament_requires_high_flow))
+    ((ConfigOptionFloats,              filament_min_nozzle_diameter))
+    ((ConfigOptionFloats,              filament_max_nozzle_diameter))
     ((ConfigOptionStrings,             filament_ids))
     ((ConfigOptionStrings,             filament_colour))
     ((ConfigOptionStrings,             filament_vendor))
@@ -2829,6 +2833,12 @@ double nozzle_diameter_for_filament(const PrintConfig& config, int filament_id, 
 // Orca: A line width set in mm, scaled for the nozzle of the tool printing the filament when that differs from the
 // nozzle the width is meant for (nozzle_diameter_reference). Widths in percent and automatic ones are returned as is.
 ConfigOptionFloatOrPercent width_for_nozzle(const ConfigOptionFloatOrPercent& width, const PrintConfig& config, int filament_id, bool is_bbl_printer);
+// Orca: The 0 based extruder printing the 0 based filament slot of a full config.
+int extruder_for_filament_slot(const DynamicPrintConfig& config, size_t filament_idx);
+// Orca: How the nozzle printing the 0 based filament slot of a full config misses the filament's requirements
+// (filament_requires_hardened_nozzle, filament_requires_high_flow, filament_min/max_nozzle_diameter), one sentence
+// fragment each, empty when it meets them.
+std::vector<std::string> filament_nozzle_issues(const DynamicPrintConfig& config, size_t filament_idx);
 
 // physical_extruder_map has one entry per LOGICAL extruder -- the index space of
 // nozzle_diameter -- with each value a physical extruder index. It is NOT derivable from
