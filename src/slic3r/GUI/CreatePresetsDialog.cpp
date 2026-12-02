@@ -15,6 +15,8 @@
 #include "libslic3r/LocalesUtils.hpp"
 #include <cstddef>
 #include "libslic3r/Preset.hpp"
+#include "libslic3r/MaterialType.hpp"
+#include <wx/choicdlg.h>
 #include <deque>
 #include <exception>
 #include <chrono>
@@ -1455,25 +1457,62 @@ wxWindow *CreateFilamentPresetDialog::create_dialog_buttons()
             overwrite = true;
         }
 
-        // The Generic preset of the type to start from: the one for the current printer, else Orca's generic library
-        // one, else any system preset of the type.
-        const Preset *base      = nullptr;
-        int           base_rank = 0;
+        // The system preset of each type to start from: the Generic one for the current printer, else Orca's generic
+        // library one, else any system preset of the type.
+        std::map<std::string, std::pair<const Preset *, int>> base_by_type;
         for (const Preset &preset : preset_bundle->filaments.get_presets()) {
-            if (! preset.is_system || preset.config.opt_string("filament_type", 0u) != type_name)
+            if (! preset.is_system)
                 continue;
             const bool generic = preset.config.opt_string("filament_vendor", 0u) == "Generic";
             const int  rank    = generic && preset.is_compatible ? 3 : generic ? 2 : 1;
-            if (rank > base_rank) {
-                base      = &preset;
-                base_rank = rank;
-            }
+            auto      &best    = base_by_type[preset.config.opt_string("filament_type", 0u)];
+            if (rank > best.second)
+                best = {&preset, rank};
         }
+        const Preset *base = nullptr;
+        if (auto it = base_by_type.find(type_name); it != base_by_type.end())
+            base = it->second.first;
         if (base == nullptr) {
-            MessageDialog dlg(this, wxString::Format(_L("No filament of type %s to start from was found."), from_u8(type_name)),
-                              wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Info"), wxOK | wxCENTRE);
-            dlg.ShowModal();
-            return;
+            // Orca: no preset of the type to start from (Orca has no Generic PETG-GF, for example). Let the user pick a
+            // Generic filament for the values; the closest is preselected: the same polymer with the other fibre, then the
+            // plain polymer (PA6-GF -> PA6-CF -> PA6 -> PA). The new filament keeps its own type.
+            std::vector<std::string> closest;
+            if (const size_t dash = type_name.rfind('-'); dash != std::string::npos) {
+                const std::string polymer = type_name.substr(0, dash), fibre = type_name.substr(dash + 1);
+                if (fibre == "GF" || fibre == "CF")
+                    closest.push_back(polymer + (fibre == "GF" ? "-CF" : "-GF"));
+                closest.push_back(polymer);
+                if (const size_t end = polymer.find_last_not_of("0123456789"); end != std::string::npos && end + 1 < polymer.size())
+                    closest.push_back(polymer.substr(0, end + 1));
+            }
+            std::vector<const Preset *> generics;
+            wxArrayString               choices;
+            int                         selection = 0, selection_rank = int(closest.size());
+            for (const auto &[type, best] : base_by_type) {
+                if (best.second < 2)
+                    continue;
+                if (auto it = std::find(closest.begin(), closest.end(), type); it != closest.end() && it - closest.begin() < selection_rank) {
+                    selection      = int(generics.size());
+                    selection_rank = int(it - closest.begin());
+                }
+                generics.push_back(best.first);
+                choices.Add(from_u8(best.first->alias.empty() ? best.first->name : best.first->alias));
+            }
+            if (generics.empty()) {
+                MessageDialog dlg(this, wxString::Format(_L("No filament of type %s to start from was found."), from_u8(type_name)),
+                                  wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Info"), wxOK | wxCENTRE);
+                dlg.ShowModal();
+                return;
+            }
+            wxSingleChoiceDialog dlg(this,
+                                     wxString::Format(_L("No filament of type %s exists to build from. Pick the Generic filament "
+                                                         "whose values to start from; the new filament keeps the type %s."),
+                                                      from_u8(type_name), from_u8(type_name)),
+                                     _L("Start from a Generic filament"), choices);
+            dlg.SetSelection(selection);
+            if (dlg.ShowModal() != wxID_OK)
+                return;
+            base = generics[dlg.GetSelection()];
         }
 
         PresetBundle filament_id_sources;
@@ -1779,6 +1818,9 @@ void CreateFilamentPresetDialog::get_all_filament_presets()
         Preset *filament_preset = new Preset(preset);
         m_all_presets_map[filament_preset_name] = filament_preset;
     }
+    // Orca: every material type Orca knows, so a type with no preset yet (PETG-GF) can still be picked and kept.
+    for (const MaterialTypeInfo &material : MaterialType::all())
+        m_system_filament_types_set.insert(material.name);
     // global filament presets
     PresetBundle * preset_bundle = wxGetApp().preset_bundle;
     const std::deque<Preset> &temp_filament_presets = preset_bundle->filaments.get_presets();
