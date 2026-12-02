@@ -744,34 +744,10 @@ CreateFilamentPresetDialog::CreateFilamentPresetDialog(wxWindow *parent)
     m_main_sizer->Add(create_item(FilamentOptionType::TYPE), 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(5));
     m_main_sizer->Add(create_item(FilamentOptionType::SERIAL), 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(5));
 
-    // divider line
-    auto line_divider = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxSize(-1, 1), wxTAB_TRAVERSAL);
-    line_divider->SetBackgroundColour(wxColour(0xA6, 0xa9, 0xAA));
-    m_main_sizer->Add(line_divider, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(10));
-    m_main_sizer->Add(0, 0, 0, wxTOP, FromDIP(5));
-
-    wxStaticText *presets_information = new wxStaticText(this, wxID_ANY, _L("Add Filament Preset under this filament"));
-    presets_information->SetFont(Label::Head_16);
-    m_main_sizer->Add(presets_information, 0, wxLEFT | wxRIGHT, FromDIP(15));
-
-    m_main_sizer->Add(create_item(FilamentOptionType::FILAMENT_PRESET), 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(5));
-
-    m_filament_preset_text = new wxStaticText(this, wxID_ANY, _L("We could create the filament presets for your following printer:"), wxDefaultPosition, wxDefaultSize);
-    m_main_sizer->Add(m_filament_preset_text, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(15));
-
-    m_scrolled_preset_panel = new wxScrolledWindow(this, wxID_ANY);
-    m_scrolled_preset_panel->SetMaxSize(wxSize(-1, FromDIP(350)));
-    m_scrolled_preset_panel->SetBackgroundColour(*wxWHITE);
-    m_scrolled_preset_panel->SetScrollRate(5, FromDIP(20));
-    m_scrolled_sizer = new wxBoxSizer(wxVERTICAL);
-    m_scrolled_sizer->Add(create_item(FilamentOptionType::PRESET_FOR_PRINTER), 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(5));
-    m_scrolled_sizer->Add(0, 0, 0, wxTOP, FromDIP(5));
-    m_scrolled_preset_panel->SetSizerAndFit(m_scrolled_sizer);
-    m_main_sizer->Add(m_scrolled_preset_panel, 1, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(10));
+    // Orca: one filament for every printer, from the Generic preset of its type. The per-printer preset picker that
+    // followed here is gone: it made a copy per printer, each limited to that printer.
+    m_main_sizer->Add(0, 0, 1, wxEXPAND);
     m_main_sizer->Add(create_dialog_buttons(), 0, wxEXPAND);
-
-    get_all_visible_printer_name();
-    select_curr_radiobox(m_create_type_btns, 0);
 
     this->SetSizer(m_main_sizer);
 
@@ -945,20 +921,6 @@ wxBoxSizer *CreateFilamentPresetDialog::create_type_item()
 
     m_filament_type_combobox->Bind(wxEVT_COMBOBOX, [this](wxCommandEvent &e) {
         m_filament_type_combobox->SetLabelColor(*wxBLACK);
-        const wxString &curr_create_type = curr_create_filament_type();
-        clear_filament_preset_map();
-        if (curr_create_type == m_create_type.base_filament) {
-            wxArrayString filament_preset_choice = get_filament_preset_choices();
-            m_filament_preset_combobox->Set(filament_preset_choice);
-            m_filament_preset_combobox->SetLabel(_L("Select Filament Preset"));
-            m_filament_preset_combobox->SetLabelColor(DEFAULT_PROMPT_TEXT_COLOUR);
-
-        } else if (curr_create_type == m_create_type.base_filament_preset) {
-            get_filament_presets_by_machine();
-        }
-        m_scrolled_preset_panel->SetSizerAndFit(m_scrolled_sizer);
-
-        update_dialog_size();
         e.Skip();
     });
 
@@ -970,7 +932,7 @@ wxBoxSizer *CreateFilamentPresetDialog::create_serial_item()
     wxBoxSizer *horizontal_sizer = new wxBoxSizer(wxHORIZONTAL);
 
     wxBoxSizer *  optionSizer        = new wxBoxSizer(wxVERTICAL);
-    wxStaticText *static_serial_text = new wxStaticText(this, wxID_ANY, _L("Serial"), wxDefaultPosition, wxDefaultSize);
+    wxStaticText *static_serial_text = new wxStaticText(this, wxID_ANY, _L("Subtype"), wxDefaultPosition, wxDefaultSize);
     optionSizer->Add(static_serial_text, 0, wxEXPAND | wxALL, 0);
     optionSizer->SetMinSize(OPTION_SIZE);
     horizontal_sizer->Add(optionSizer, 0, wxEXPAND | wxALL, FromDIP(5));
@@ -988,7 +950,7 @@ wxBoxSizer *CreateFilamentPresetDialog::create_serial_item()
         event.Skip();
         });
 
-    wxStaticText *static_eg_text = new wxStaticText(this, wxID_ANY, _L("e.g. Basic, Matte, Silk, Marble"), wxDefaultPosition, wxDefaultSize);
+    wxStaticText *static_eg_text = new wxStaticText(this, wxID_ANY, _L("Optional, e.g. Basic, Matte, Silk, Marble"), wxDefaultPosition, wxDefaultSize);
     static_eg_text->SetForegroundColour(wxColour("#6B6B6B"));
     static_eg_text->SetFont(::Label::Body_12);
     comboBoxSizer->Add(static_eg_text, 0, wxEXPAND | wxTOP, FromDIP(5));
@@ -1148,30 +1110,13 @@ wxWindow *CreateFilamentPresetDialog::create_dialog_buttons()
         } else {
             type_name = into_u8(type_str);
         }
-        //get filament serial
-        wxString    serial_str = m_filament_serial_input->GetTextCtrl()->GetValue();
-        std::string serial_name;
-        if (serial_str.empty()) {
-            MessageDialog dlg(this, _L("Filament serial missing; please input serial."), wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Info"),
-                              wxOK | wxCENTRE);
-            dlg.ShowModal();
-            return;
-        } else {
-            serial_name = into_u8(serial_str);
-        }
-        vendor_name = remove_special_key(vendor_name);
-        serial_name = remove_special_key(serial_name);
-
-        if (vendor_name.empty() || serial_name.empty()) {
-            MessageDialog dlg(this, _L("There may be disallowed characters in the vendor or serial input of the filament. Please delete and re-enter."), wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Info"),
-                              wxOK | wxCENTRE);
-            dlg.ShowModal();
-            return;
-        }
+        // Orca: the subtype is optional.
+        std::string serial_name = remove_special_key(into_u8(m_filament_serial_input->GetTextCtrl()->GetValue()));
+        vendor_name             = remove_special_key(vendor_name);
         boost::algorithm::trim(vendor_name);
         boost::algorithm::trim(serial_name);
-        if (vendor_name.empty() || serial_name.empty()) {
-            MessageDialog dlg(this, _L("All inputs in the custom vendor or serial are spaces. Please re-enter."),
+        if (vendor_name.empty()) {
+            MessageDialog dlg(this, _L("There may be disallowed characters in the vendor of the filament. Please delete and re-enter."),
                               wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Info"), wxOK | wxCENTRE);
             dlg.ShowModal();
             return;
@@ -1183,84 +1128,68 @@ wxWindow *CreateFilamentPresetDialog::create_dialog_buttons()
             return;
         }
 
-        if (!is_check_box_selected()) {
-            MessageDialog dlg(this, _L("You have not selected a printer or preset yet. Please select at least one."), wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Info"),
-                              wxOK | wxCENTRE);
+        std::string filament_preset_name = vendor_name + " " + (type_name == "PLA-AERO" ? "PLA Aero" : type_name);
+        if (! serial_name.empty())
+            filament_preset_name += " " + serial_name;
+        PresetBundle *preset_bundle = wxGetApp().preset_bundle;
+        bool          overwrite     = false;
+        if (preset_bundle->filaments.find_preset(filament_preset_name, false) != nullptr) {
+            MessageDialog dlg(this, wxString::Format(_L("A filament named %s already exists. Replace it?"), from_u8(filament_preset_name)),
+                              wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Info"), wxYES_NO | wxNO_DEFAULT | wxCENTRE);
+            if (wxID_YES != dlg.ShowModal())
+                return;
+            overwrite = true;
+        }
+
+        // The Generic preset of the type to start from: the one for the current printer, else Orca's generic library
+        // one, else any system preset of the type.
+        const Preset *base      = nullptr;
+        int           base_rank = 0;
+        for (const Preset &preset : preset_bundle->filaments.get_presets()) {
+            if (! preset.is_system || preset.config.opt_string("filament_type", 0u) != type_name)
+                continue;
+            const bool generic = preset.config.opt_string("filament_vendor", 0u) == "Generic";
+            const int  rank    = generic && preset.is_compatible ? 3 : generic ? 2 : 1;
+            if (rank > base_rank) {
+                base      = &preset;
+                base_rank = rank;
+            }
+        }
+        if (base == nullptr) {
+            MessageDialog dlg(this, wxString::Format(_L("No filament of type %s to start from was found."), from_u8(type_name)),
+                              wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Info"), wxOK | wxCENTRE);
             dlg.ShowModal();
             return;
         }
 
-        std::string filament_preset_name = vendor_name + " " + (type_name == "PLA-AERO" ? "PLA Aero" : type_name) + " " + serial_name;
-        PresetBundle *preset_bundle        = wxGetApp().preset_bundle;
-        if (preset_bundle->filaments.is_alias_exist(filament_preset_name)) {
-            MessageDialog dlg(this,
-                              wxString::Format(_L("The Filament name %s you created already exists.\nIf you continue, the preset created will be displayed with its full name. Do you want to continue\?"),
-                                               from_u8(filament_preset_name)),
-                              wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Info"), wxYES_NO | wxYES_DEFAULT | wxCENTRE);
-            if (wxID_YES != dlg.ShowModal()) { return; }
-        }
-
         PresetBundle filament_id_sources;
         load_filament_id_sources(filament_id_sources);
-        std::string user_filament_id     = get_filament_id(filament_preset_name, filament_id_sources);
+        const std::string user_filament_id = get_filament_id(filament_preset_name, filament_id_sources);
 
-        const wxString &curr_create_type = curr_create_filament_type();
-
-        if (curr_create_type == m_create_type.base_filament) {
-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ":clone filament  create type  filament ";
-            for (const auto& checkbox_preset : m_filament_preset) {
-                if (checkbox_preset.first->GetValue()) {
-                    std::string compatible_printer_name = checkbox_preset.second.first;
-                    std::vector<std::string> failures;
-                    Preset const *const      checked_preset = checkbox_preset.second.second;
-                    DynamicConfig            dynamic_config;
-                    dynamic_config.set_key_value("filament_vendor", new ConfigOptionStrings({vendor_name}));
-                    dynamic_config.set_key_value("compatible_printers", new ConfigOptionStrings({compatible_printer_name}));
-                    dynamic_config.set_key_value("filament_type", new ConfigOptionStrings({type_name}));
-                    bool res = preset_bundle->filaments.clone_presets_for_filament(checked_preset, failures, filament_preset_name, user_filament_id, dynamic_config,
-                                                                                   compatible_printer_name);
-                    if (!res) {
-                        std::string failure_names;
-                        for (std::string &failure : failures) { failure_names += failure + "\n"; }
-                        MessageDialog dlg(this, _L("Some existing presets have failed to be created, as follows:\n") + from_u8(failure_names) + _L("\nDo you want to rewrite it?"),
-                                          wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Info"), wxYES_NO | wxYES_DEFAULT | wxCENTRE);
-                        if (dlg.ShowModal() == wxID_YES) {
-                            res = preset_bundle->filaments.clone_presets_for_filament(checked_preset, failures, filament_preset_name, user_filament_id, dynamic_config,
-                                                                                      compatible_printer_name, true);
-                            BOOST_LOG_TRIVIAL(info) << "clone filament  have failures  rewritten  is successful? " << res;
-                        }
-                    }
-                    BOOST_LOG_TRIVIAL(info) << "clone filament  no failures  is successful? " << res;
-                }
-            }
-        } else if (curr_create_type == m_create_type.base_filament_preset) {
-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ":clone filament presets  create type  filament preset";
-            for (const auto& checkbox_preset : m_machint_filament_preset) {
-                if (checkbox_preset.first->GetValue()) {
-                    std::string compatible_printer_name = checkbox_preset.second.first;
-                    std::vector<std::string> failures;
-                    Preset const *const      checked_preset = checkbox_preset.second.second;
-                    DynamicConfig            dynamic_config;
-                    dynamic_config.set_key_value("filament_vendor", new ConfigOptionStrings({vendor_name}));
-                    dynamic_config.set_key_value("compatible_printers", new ConfigOptionStrings({compatible_printer_name}));
-                    dynamic_config.set_key_value("filament_type", new ConfigOptionStrings({type_name}));
-                    bool res = preset_bundle->filaments.clone_presets_for_filament(checked_preset, failures, filament_preset_name, user_filament_id, dynamic_config,
-                                                                                   compatible_printer_name);
-                    if (!res) {
-                        std::string failure_names;
-                        for (std::string &failure : failures) { failure_names += failure + "\n"; }
-                        MessageDialog dlg(this, _L("Some existing presets have failed to be created, as follows:\n") + from_u8(failure_names) + _L("\nDo you want to rewrite it?"),
-                                          wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Info"), wxYES_NO | wxYES_DEFAULT | wxCENTRE);
-                        if (wxID_YES == dlg.ShowModal()) {
-                            res = preset_bundle->filaments.clone_presets_for_filament(checked_preset, failures, filament_preset_name, user_filament_id, dynamic_config,
-                                                                                      compatible_printer_name, true);
-                            BOOST_LOG_TRIVIAL(info) << "clone filament presets  have failures  rewritten  is successful? " << res;
-                        }
-                    }
-                    BOOST_LOG_TRIVIAL(info) << "clone filament presets  no failures  is successful? " << res << " old preset is: " << checked_preset->name
-                                            << " compatible_printer_name is: " << compatible_printer_name;
-                }
-            }
+        // A preset of its own, not a copy per printer: compatible with every printer, with its own filament id, vendor
+        // and subtype, so a spool's tag can find it.
+        std::vector<std::string> failures;
+        const bool res = preset_bundle->filaments.clone_presets(
+            { base }, failures,
+            [&](Preset &preset, Preset::Type &) {
+                preset.name        = filament_preset_name;
+                preset.filament_id = user_filament_id;
+                preset.config.option<ConfigOptionStrings>("filament_vendor", true)->values = { vendor_name };
+                preset.config.option<ConfigOptionStrings>("filament_type", true)->values   = { type_name };
+                preset.config.option<ConfigOptionStrings>("filament_subtype", true)->values = { serial_name };
+                if (auto *printers = preset.config.option<ConfigOptionStrings>("compatible_printers"))
+                    printers->values.clear();
+                if (auto *condition = preset.config.option<ConfigOptionString>("compatible_printers_condition"))
+                    condition->value.clear();
+            },
+            overwrite);
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": created filament " << filament_preset_name << " from " << base->name << ", id "
+                                << user_filament_id << ", success " << res;
+        if (! res) {
+            MessageDialog dlg(this, wxString::Format(_L("The filament %s could not be created."), from_u8(filament_preset_name)),
+                              wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Info"), wxOK | wxCENTRE);
+            dlg.ShowModal();
+            return;
         }
         preset_bundle->update_compatible(PresetSelectCompatibleType::Always);
         EndModal(wxID_OK);

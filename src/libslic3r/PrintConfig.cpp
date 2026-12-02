@@ -3955,6 +3955,15 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionStrings{L("(Undefined)")});
     def->cli = ConfigOptionDef::nocli;
 
+    // Orca: the finish or line within the type, e.g. Matte, Silk. Matched against a spool's tag by the printer agents.
+    def = this->add("filament_subtype", coStrings);
+    def->label = L("Subtype");
+    def->tooltip = L("The finish or product line within the filament type, for example Basic, Matte or Silk. A spool tag "
+                     "read by the printer is matched against it.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionStrings{ "" });
+    def->cli = ConfigOptionDef::nocli;
+
     def = this->add("infill_direction", coFloat);
     def->label = L("Sparse infill direction");
     def->category = L("Strength");
