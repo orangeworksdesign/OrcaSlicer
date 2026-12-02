@@ -520,6 +520,10 @@ void AppConfig::set_defaults()
     }
 
     // Orca
+    // Orca: the filament lists show the user's own filaments and the Generic ones, not the vendors' library.
+    if (get("show_only_my_filaments").empty())
+        set_bool("show_only_my_filaments", true);
+
     if(get("show_splash_screen").empty()) {
         set_bool("show_splash_screen", true);
     }

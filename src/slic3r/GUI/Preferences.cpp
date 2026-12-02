@@ -1783,6 +1783,12 @@ void PreferencesDialog::create_items()
     auto item_show_splash_scr  = create_item_checkbox(_L("Show splash screen"), _L("Show the splash screen during startup."), "show_splash_screen");
     g_sizer->Add(item_show_splash_scr);
 
+    auto item_only_my_filaments = create_item_checkbox(_L("Show only my filaments"),
+        _L("The filament lists show the filaments you created and one Generic filament per type, not the vendors' "
+           "filament library. The library is still used to start new filaments from."),
+        "show_only_my_filaments");
+    g_sizer->Add(item_only_my_filaments);
+
 #ifdef __linux__
     auto item_window_button_pos  = create_item_checkbox(_L("Use window buttons on left side"), "", "window_buttons_on_left", _L("(Requires restart)"));
     g_sizer->Add(item_window_button_pos);

@@ -138,7 +138,7 @@ bool vendor_matches(const std::string& tag_vendor, const std::string& profile_ve
 // name the variant.
 std::string closest_preset_by_colour(const PresetCollection& filaments, const std::string& vendor_filter,
                                      const std::string& tag_vendor, const std::string& filament_type,
-                                     const std::string& sub_wanted, unsigned int target_color_value)
+                                     const std::string& sub_wanted, unsigned int target_color_value, bool user_only = false)
 {
     std::string  best_match_id       = "";
     unsigned int best_color_distance = 0xffffffffu;
@@ -148,6 +148,7 @@ std::string closest_preset_by_colour(const PresetCollection& filaments, const st
         // Only a base preset can be loaded: sync_ams_list() resolves a filament_id to the first
         // base preset carrying it, so a derived copy never loads and could outrank its parent.
         if (p.is_visible && p.is_compatible && filaments.get_preset_base(p) == &p && !p.filament_id.empty() &&
+            (!user_only || p.is_user()) &&
             vendor_matches(vendor_filter, p.config.opt_string("filament_vendor", 0u)) &&
             p.config.opt_string("filament_type", 0u) == filament_type) {
             // A profile that specifies no colour, or one that cannot be parsed, is unranked: it
@@ -191,6 +192,13 @@ std::string closest_preset_by_colour(const PresetCollection& filaments, const st
     return best_match_id;
 }
 
+// Orca: the "Show only my filaments" preference; off without a running application, as in the unit tests.
+bool show_only_my_filaments()
+{
+    const auto *app = dynamic_cast<GUI::GUI_App *>(wxTheApp);
+    return app != nullptr && app->app_config != nullptr && app->app_config->get_bool("show_only_my_filaments");
+}
+
 } // anonymous namespace
 
 std::string SnapmakerPrinterAgent::find_closest_color_preset_by_vendor_and_type(const PresetCollection& filaments,
@@ -208,12 +216,19 @@ std::string SnapmakerPrinterAgent::find_closest_color_preset_by_vendor_and_type(
 
     const std::string sub_wanted = normalize_fibre_sub_type(trim_and_upper(sub_type));
 
-    // The spool's own vendor first, with the sub type as a preference. A tag that reports no
-    // vendor matches no profile's filament_vendor, so such a spool finds nothing in this pass.
-    const std::string vendor_match = closest_preset_by_colour(filaments, vendor_name, vendor_name, filament_type,
-                                                              sub_wanted, target_color_value);
-    if (!vendor_match.empty())
-        return vendor_match;
+    // Orca: the user's own filament of the spool's vendor first, then (unless the user keeps to their own filaments)
+    // a library one, each with the sub type as a preference. A tag that reports no vendor matches no profile's
+    // filament_vendor, so such a spool finds nothing in these passes.
+    const std::string own_match = closest_preset_by_colour(filaments, vendor_name, vendor_name, filament_type, sub_wanted,
+                                                           target_color_value, true);
+    if (!own_match.empty())
+        return own_match;
+    if (!show_only_my_filaments()) {
+        const std::string vendor_match = closest_preset_by_colour(filaments, vendor_name, vendor_name, filament_type,
+                                                                  sub_wanted, target_color_value);
+        if (!vendor_match.empty())
+            return vendor_match;
+    }
 
     // Orca ships no preset for this spool's vendor, so fall back to its own Generic presets: they
     // cover the sub types the U1 sees (Generic PLA Silk @U1, Generic PLA High Speed @U1,

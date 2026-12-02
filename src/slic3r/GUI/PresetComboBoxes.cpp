@@ -1172,6 +1172,16 @@ wxString PlaterPresetComboBox::get_preset_name(const Preset& preset)
 
 // Only the compatible presets are shown.
 // If an incompatible preset is selected, it is shown as well.
+// Orca: with "Show only my filaments", a vendor's library filament is left out of the filament lists: the user's own
+// filaments and the Generic ones stay.
+static bool is_hidden_library_filament(const Preset &preset)
+{
+    if (preset.type != Preset::TYPE_FILAMENT || ! preset.is_system || ! wxGetApp().app_config->get_bool("show_only_my_filaments"))
+        return false;
+    const auto *vendor = preset.config.option<ConfigOptionStrings>("filament_vendor");
+    return vendor == nullptr || vendor->values.empty() || vendor->values.front() != "Generic";
+}
+
 void PlaterPresetComboBox::update()
 {
     if (m_type == Preset::TYPE_FILAMENT &&
@@ -1246,7 +1256,7 @@ void PlaterPresetComboBox::update()
                             m_type == Preset::TYPE_PRINTER && m_preset_bundle->physical_printers.has_selection() ? false :
                             i == m_collection->get_selected_idx();
 
-        if (!is_selected && !preset.is_visible)
+        if (!is_selected && (!preset.is_visible || is_hidden_library_filament(preset)))
         {
             continue;
         }
@@ -1762,7 +1772,8 @@ void TabPresetComboBox::update()
     for (size_t i = presets.front().is_visible ? 0 : m_collection->num_default_presets(); i < presets.size(); ++i)
     {
         const Preset& preset = presets[i];
-        if (!preset.is_visible || (!show_incompatible && !preset.is_compatible && i != idx_selected))
+        if (!preset.is_visible || (!show_incompatible && !preset.is_compatible && i != idx_selected) ||
+            (is_hidden_library_filament(preset) && i != idx_selected))
             continue;
 
         // marker used for disable incompatible printer models for the selected physical printer

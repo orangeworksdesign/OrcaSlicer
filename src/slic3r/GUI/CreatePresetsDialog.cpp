@@ -1478,7 +1478,14 @@ wxWindow *CreateFilamentPresetDialog::create_dialog_buttons()
 
         PresetBundle filament_id_sources;
         load_filament_id_sources(filament_id_sources);
-        const std::string user_filament_id = get_filament_id(filament_preset_name, filament_id_sources);
+        // Never another filament's id: a spool's tag finds a filament by its id, and the first one carrying it is loaded.
+        std::string user_filament_id = get_filament_id(filament_preset_name, filament_id_sources);
+        auto        id_taken         = [preset_bundle](const std::string &id) {
+            const auto &presets = preset_bundle->filaments.get_presets();
+            return std::any_of(presets.begin(), presets.end(), [&id](const Preset &p) { return p.filament_id == id; });
+        };
+        for (int n = 1; id_taken(user_filament_id); ++n)
+            user_filament_id = "P" + calculate_md5(filament_preset_name + "#" + std::to_string(n)).substr(0, 7);
 
         // A preset of its own, not a copy per printer: compatible with every printer, with its own filament id, vendor
         // and subtype, so a spool's tag can find it.

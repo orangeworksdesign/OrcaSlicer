@@ -30,6 +30,7 @@ struct FilamentSpec
     const char *vendor;
     const char *colour;        // "#RRGGBB", as a profile stores it
     const char *inherits = ""; // non-empty makes this a derived user preset
+    bool        user     = false; // a user preset of its own, as Create Filament makes
 };
 
 // Load the specs into the collection, then stamp the fields the matcher reads. Done in a second
@@ -51,7 +52,7 @@ void populate(PresetCollection &filaments, const std::vector<FilamentSpec> &spec
         if (spec == specs.end())
             continue;
         it->filament_id   = spec->filament_id;
-        it->is_system     = std::string(spec->inherits).empty();
+        it->is_system     = std::string(spec->inherits).empty() && ! spec->user;
         it->is_default    = false;
         it->is_visible    = true;
         it->is_compatible = true;
@@ -299,6 +300,17 @@ TEST_CASE("A derived user preset never wins the match", "[Snapmaker]")
         {"Snapmaker PLA Basic copy", "PLA-COPY",  "PLA", "Snapmaker", "#102030", "Snapmaker PLA Basic"},
     };
     CHECK(match(with_copy, "Snapmaker", "PLA", "", "102030FF") == "PLA-BASIC");
+}
+
+// Orca: the user's own filament of the spool's vendor and type wins over the vendor's library one, even when the
+// library one is the closer colour.
+TEST_CASE("The user's own filament wins over the library's", "[Snapmaker]")
+{
+    const std::vector<FilamentSpec> specs{
+        {"Snapmaker PLA Matte",      "PLA-MATTE", "PLA", "Snapmaker", "#F0A0B0"},
+        {"Snapmaker PLA Matte Mine", "P1234567",  "PLA", "Snapmaker", "#000000", "", true},
+    };
+    CHECK(match(specs, "Snapmaker", "PLA", "Matte", "F0A0B0FF") == "P1234567");
 }
 
 // Orca: only CF and GF are material types; every other sub type is a finish or a brand name, and a
