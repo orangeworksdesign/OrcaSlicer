@@ -58,6 +58,7 @@ class TabCtrl;
 class ModeSwitchButton;
 class SwitchButton;
 class MultiSwitchButton;
+class Button;
 
 namespace Slic3r {
 
@@ -331,6 +332,12 @@ public:
     wxSizer *       m_variant_sizer   = nullptr;
     MultiSwitchButton *  m_extruder_switch = nullptr;
     MultiSwitchButton *  m_variant_combo   = nullptr;
+    // Orca: on the filament tab, add a nozzle variant of the selected variant, or remove the selected one.
+    Button *        m_add_variant_btn    = nullptr;
+    Button *        m_remove_variant_btn = nullptr;
+    void            add_filament_variant();
+    void            remove_filament_variant();
+    void            update_filament_variant_buttons();
     ScalableButton *m_extruder_sync   = nullptr;
 	wxPanel *       m_extruder_sync_box  = nullptr;
     // Orca: whether m_extruder_switch switches nozzle variants (it then offers sync between them).

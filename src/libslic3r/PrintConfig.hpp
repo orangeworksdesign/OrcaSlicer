@@ -925,6 +925,16 @@ template<bool NULLABLE> bool any_enabled(const ConfigOptionBoolsTempl<NULLABLE> 
 // One (extruder type x nozzle volume type) parameter variant a filament prints through, plus a
 // representative physical extruder observed using it. Ordering (and set-dedup identity) covers
 // the variant pair only, so the same variant reached through two extruders keeps one config slot.
+// Orca: what a tool offers a filament's variants beyond its nozzle type: the nozzle diameter, the printer model and
+// the slot colour. A variant keyed on any of these (filament_variant_nozzle_diameter / _printer / _colour) only
+// applies when it matches; of the variants that apply, the one with the most keys wins.
+struct FilamentVariantContext
+{
+    double      nozzle_diameter = 0.;
+    std::string printer_model;
+    std::string colour;
+};
+
 struct FilamentVariantUse
 {
     ExtruderType     extruder_type{etDirectDrive};
@@ -1004,7 +1014,12 @@ public:
     // extruder_nozzle_stats, or simply one per extruder when the stats are absent/mismatched.
     // Fills nozzle_volume_types with each extruder's volume types in ascending enum order.
     int get_extruder_nozzle_volume_count(int extruder_count, std::vector<std::vector<NozzleVolumeType>>& nozzle_volume_types) const;
-    int get_index_for_extruder(int extruder_or_filament_id, std::string id_name, ExtruderType extruder_type, NozzleVolumeType nozzle_volume_type, std::string variant_name, unsigned int stride = 1) const;
+    // Orca: with a context, a filament variant lookup picks the most specific of the filament's matching variants.
+    int get_index_for_extruder(int extruder_or_filament_id, std::string id_name, ExtruderType extruder_type, NozzleVolumeType nozzle_volume_type, std::string variant_name, unsigned int stride = 1,
+                               const FilamentVariantContext *variant_context = nullptr) const;
+    // Orca: how many of a filament variant's keys (nozzle diameter, printer, colour) are set, or -1 when one does not
+    // match the context. A variant without keys is the base of its nozzle type and always matches.
+    int filament_variant_specificity(int variant_index, const FilamentVariantContext &context) const;
     std::vector<int> update_values_to_printer_extruders(DynamicPrintConfig& printer_config, int extruder_count, int extruder_nozzle_volume_count, std::vector<std::vector<NozzleVolumeType>>& nv_types,
         std::set<std::string>& key_set, std::string id_name, std::string variant_name, unsigned int stride = 1, unsigned int extruder_id = 0, NozzleVolumeType filament_nvt = nvtStandard);
     void update_values_to_printer_extruders_for_multiple_filaments(DynamicPrintConfig& printer_config, int extruder_count, int extruder_nozzle_volume_count, std::set<std::string>& key_set, std::string id_name, std::string variant_name);

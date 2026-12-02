@@ -898,3 +898,144 @@ TEST_CASE("The mixed filament metadata is sized to the filament count", "[Config
     REQUIRE(config.option<ConfigOptionBools>("filament_is_mixed")->values == std::vector<unsigned char>({false, false, false, false}));
     REQUIRE(config.option<ConfigOptionStrings>("filament_mixed_components")->values == std::vector<std::string>({"", "", "", ""}));
 }
+
+// Orca: filament variants keyed on nozzle diameter, printer and colour beyond the nozzle type.
+namespace {
+
+// Columns: 0 Standard base, 1 Standard 0.8, 2 High Flow base, 3 Standard 0.8 on the U1, 4 Standard in black.
+DynamicPrintConfig make_keyed_filament()
+{
+    DynamicPrintConfig filament;
+    filament.option<ConfigOptionStrings>("filament_extruder_variant", true)->values = {"Direct Drive Standard", "Direct Drive Standard",
+                                                                                       "Direct Drive High Flow", "Direct Drive Standard",
+                                                                                       "Direct Drive Standard"};
+    filament.option<ConfigOptionFloats>("filament_variant_nozzle_diameter", true)->values = {0., 0.8, 0., 0.8, 0.};
+    filament.option<ConfigOptionStrings>("filament_variant_printer", true)->values = {"", "", "", "Snapmaker U1", ""};
+    filament.option<ConfigOptionStrings>("filament_variant_colour", true)->values = {"", "", "", "", "#1A1A1A"};
+    filament.option<ConfigOptionInts>("nozzle_temperature", true)->values = {220, 240, 230, 245, 225};
+    return filament;
+}
+
+int keyed_index(const DynamicPrintConfig &filament, NozzleVolumeType type, double diameter, const std::string &printer,
+                const std::string &colour = "#FFFFFF")
+{
+    const FilamentVariantContext context{diameter, printer, colour};
+    return filament.get_index_for_extruder(1, "", etDirectDrive, type, "filament_extruder_variant", 1, &context);
+}
+
+} // namespace
+
+TEST_CASE("A filament variant follows the tool's nozzle diameter, printer and colour", "[Config][FilamentVariants]")
+{
+    const DynamicPrintConfig filament = make_keyed_filament();
+
+    SECTION("a 0.4 standard tool takes the standard base") {
+        CHECK(keyed_index(filament, nvtStandard, 0.4, "Elegoo Neptune 4 Max") == 0);
+    }
+    SECTION("a 0.8 standard tool on the U1 takes the U1's 0.8 variant") {
+        CHECK(keyed_index(filament, nvtStandard, 0.8, "Snapmaker U1") == 3);
+    }
+    SECTION("a 0.8 standard tool on another printer takes the 0.8 variant") {
+        CHECK(keyed_index(filament, nvtStandard, 0.8, "Elegoo Neptune 4 Max") == 1);
+    }
+    SECTION("a 0.8 high flow tool takes the high flow base, as no high flow 0.8 variant exists") {
+        CHECK(keyed_index(filament, nvtHighFlow, 0.8, "Snapmaker U1") == 2);
+    }
+    SECTION("a diameter no variant covers takes the base, not the nearest") {
+        CHECK(keyed_index(filament, nvtStandard, 0.6, "Snapmaker U1") == 0);
+    }
+    SECTION("a colour variant matches the exact colour only, in any case and with or without alpha") {
+        CHECK(keyed_index(filament, nvtStandard, 0.4, "", "#1a1a1aff") == 4);
+        CHECK(keyed_index(filament, nvtStandard, 0.4, "", "#1A1A1B") == 0);
+    }
+    SECTION("without a context the first variant of the nozzle type is used, as before") {
+        CHECK(filament.get_index_for_extruder(1, "", etDirectDrive, nvtStandard, "filament_extruder_variant") == 0);
+    }
+}
+
+TEST_CASE("A filament without variant keys resolves as before", "[Config][FilamentVariants]")
+{
+    DynamicPrintConfig filament;
+    filament.option<ConfigOptionStrings>("filament_extruder_variant", true)->values = {"Direct Drive Standard", "Direct Drive High Flow"};
+    const FilamentVariantContext context{0.8, "Snapmaker U1", "#000000"};
+    CHECK(filament.get_index_for_extruder(1, "", etDirectDrive, nvtStandard, "filament_extruder_variant", 1, &context) == 0);
+    CHECK(filament.get_index_for_extruder(1, "", etDirectDrive, nvtHighFlow, "filament_extruder_variant", 1, &context) == 1);
+}
+
+TEST_CASE("Each tool's filament values come from the variant for its nozzle", "[Config][FilamentVariants]")
+{
+    DynamicPrintConfig printer;
+    printer.option<ConfigOptionEnumsGeneric>("extruder_type", true)->values      = {etDirectDrive, etDirectDrive};
+    printer.option<ConfigOptionEnumsGeneric>("nozzle_volume_type", true)->values = {nvtStandard, nvtStandard};
+    printer.option<ConfigOptionStrings>("extruder_variant_list", true)->values   = {"Direct Drive Standard,Direct Drive High Flow",
+                                                                                    "Direct Drive Standard,Direct Drive High Flow"};
+    printer.option<ConfigOptionFloats>("nozzle_diameter", true)->values = {0.4, 0.8};
+    printer.option<ConfigOptionString>("printer_model", true)->value    = "Snapmaker U1";
+    std::vector<std::vector<NozzleVolumeType>> nozzle_types;
+    const int count = printer.get_extruder_nozzle_volume_count(2, nozzle_types);
+
+    const int extruder = GENERATE(1, 2);
+    DYNAMIC_SECTION("extruder " << extruder) {
+        DynamicPrintConfig filament = make_keyed_filament();
+        filament.option<ConfigOptionStrings>("filament_colour", true)->values = {"#FFFFFF"};
+        filament.update_values_to_printer_extruders(printer, 2, count, nozzle_types, filament_options_with_variant, "",
+                                                    "filament_extruder_variant", 1, extruder, nvtStandard);
+        CHECK(filament.option<ConfigOptionInts>("nozzle_temperature")->values == std::vector<int>{extruder == 1 ? 220 : 245});
+    }
+}
+
+TEST_CASE("On a toolchanger each slot's variant follows the nozzle of its own tool", "[Config][FilamentVariants]")
+{
+    // A U1-like toolchanger: filament N prints on tool N, and filament_map stays at 1 for every slot.
+    DynamicPrintConfig config;
+    config.option<ConfigOptionEnumsGeneric>("extruder_type", true)->values      = {etDirectDrive, etDirectDrive};
+    config.option<ConfigOptionEnumsGeneric>("nozzle_volume_type", true)->values = {nvtStandard, nvtStandard};
+    config.option<ConfigOptionStrings>("extruder_variant_list", true)->values   = {"Direct Drive Standard", "Direct Drive Standard"};
+    config.option<ConfigOptionFloats>("nozzle_diameter", true)->values          = {0.4, 0.8};
+    config.option<ConfigOptionString>("printer_model", true)->value             = "Snapmaker U1";
+    config.option<ConfigOptionInts>("filament_map", true)->values               = {1, 1};
+    config.option<ConfigOptionStrings>("filament_type", true)->values           = {"PETG", "PETG"};
+    config.option<ConfigOptionStrings>("filament_colour", true)->values         = {"#FFFFFF", "#FFFFFF"};
+    // Both slots hold the same filament: a base and a 0.8 variant each.
+    config.option<ConfigOptionInts>("filament_self_index", true)->values = {1, 1, 2, 2};
+    config.option<ConfigOptionStrings>("filament_extruder_variant", true)->values = {"Direct Drive Standard", "Direct Drive Standard",
+                                                                                     "Direct Drive Standard", "Direct Drive Standard"};
+    config.option<ConfigOptionFloats>("filament_variant_nozzle_diameter", true)->values = {0., 0.8, 0., 0.8};
+    config.option<ConfigOptionStrings>("filament_variant_printer", true)->values        = {"", "", "", ""};
+    config.option<ConfigOptionStrings>("filament_variant_colour", true)->values         = {"", "", "", ""};
+    config.option<ConfigOptionInts>("nozzle_temperature", true)->values                 = {220, 250, 220, 250};
+
+    std::set<std::string> keys = filament_options_with_variant;
+    keys.insert("filament_self_index");
+    DynamicPrintConfig printer = config;
+    config.update_values_to_printer_extruders_for_multiple_filaments(printer, 2, 2, keys, "filament_self_index", "filament_extruder_variant");
+    CHECK(config.option<ConfigOptionInts>("nozzle_temperature")->values == std::vector<int>{220, 250});
+}
+
+TEST_CASE("A filament inheriting a library one keeps its own nozzle variants", "[Config][FilamentVariants]")
+{
+    // The parent knows Standard and High Flow; the child adds a Standard 0.8 variant and stores only some options.
+    DynamicPrintConfig parent;
+    parent.option<ConfigOptionStrings>("filament_extruder_variant", true)->values = {"Direct Drive Standard", "Direct Drive High Flow"};
+    parent.option<ConfigOptionInts>("nozzle_temperature", true)->values           = {220, 230};
+    parent.option<ConfigOptionFloats>("filament_max_volumetric_speed", true)->values = {10., 12.};
+    parent.option<ConfigOptionFloats>("filament_variant_nozzle_diameter", true)->values = {0., 0.};
+
+    DynamicPrintConfig child;
+    child.option<ConfigOptionStrings>("filament_extruder_variant", true)->values = {"Direct Drive Standard", "Direct Drive High Flow",
+                                                                                    "Direct Drive Standard"};
+    child.option<ConfigOptionFloats>("filament_variant_nozzle_diameter", true)->values = {0., 0., 0.8};
+    child.option<ConfigOptionInts>("nozzle_temperature", true)->values                 = {220, 230, 250};
+    // A saved child stores nil for the columns it inherits.
+    parent.option<ConfigOptionFloatsNullable>("filament_flow_ratio", true)->values = {0.98, 0.95};
+    child.option<ConfigOptionFloatsNullable>("filament_flow_ratio", true)->values  = {ConfigOptionFloatsNullable::nil_value(),
+                                                                                      ConfigOptionFloatsNullable::nil_value(), 1.};
+
+    std::set<std::string> empty;
+    parent.update_diff_values_to_child_config(child, "", "filament_extruder_variant", filament_options_with_variant, empty);
+    CHECK(parent.option<ConfigOptionStrings>("filament_extruder_variant")->values.size() == 3);
+    CHECK(parent.option<ConfigOptionInts>("nozzle_temperature")->values == std::vector<int>{220, 230, 250});
+    // Not stored by the child: the parent's value for the same nozzle type.
+    CHECK(parent.option<ConfigOptionFloats>("filament_max_volumetric_speed")->values == std::vector<double>{10., 12., 10.});
+    CHECK(parent.option<ConfigOptionFloatsNullable>("filament_flow_ratio")->values == std::vector<double>{0.98, 0.95, 1.});
+}

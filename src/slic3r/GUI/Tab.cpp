@@ -618,6 +618,7 @@ void Tab::create_preset_tab()
         m_variant_combo->Bind(wxCUSTOMEVT_MULTISWITCH_SELECTION, [this](auto &evt) {
             evt.Skip();
             switch_excluder(evt.GetInt());
+            update_filament_variant_buttons();
             reload_config();
             update_changed_ui();
             toggle_options();
@@ -634,6 +635,17 @@ void Tab::create_preset_tab()
         wxBoxSizer *top_sizer = new wxBoxSizer(wxHORIZONTAL);
         top_sizer->Add(icon,            0, wxALIGN_CENTER_VERTICAL);
         top_sizer->Add(m_variant_combo, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(2));
+        m_add_variant_btn = new Button(panel, _L("Add nozzle variant"));
+        m_add_variant_btn->SetStyle(ButtonStyle::Regular, ButtonType::Compact);
+        m_add_variant_btn->SetToolTip(_L("Add a variant of the selected one for a nozzle diameter of this printer. A tool with "
+                                         "that nozzle then prints with the variant's values instead of the base ones."));
+        m_add_variant_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { add_filament_variant(); });
+        m_remove_variant_btn = new Button(panel, _L("Remove variant"));
+        m_remove_variant_btn->SetStyle(ButtonStyle::Regular, ButtonType::Compact);
+        m_remove_variant_btn->SetToolTip(_L("Remove the selected nozzle variant. The base variants cannot be removed."));
+        m_remove_variant_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { remove_filament_variant(); });
+        top_sizer->Add(m_add_variant_btn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(8));
+        top_sizer->Add(m_remove_variant_btn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(4));
         top_sizer->AddStretchSpacer(1);
         top_sizer->Add(m_extruder_sync_box, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, m_em_unit);
 
@@ -9095,6 +9107,7 @@ void Tab::update_extruder_variants(int extruder_id, bool reload)
             m_variant_combo->SetSelection(selection < 0 || selection >= (int) options.size() ? 0 : selection);
 
         m_variant_combo->Enable(options.size() > 1);
+        update_filament_variant_buttons();
     }
     switch_excluder(extruder_id, reload);
     if (m_type == Preset::TYPE_PRINT) {
@@ -9140,6 +9153,129 @@ static wxString extruder_display_name(PresetBundle &bundle, int extruder, ToolHe
                                                               ToolHeadComponent::Nozzle, name_case, short_name));
 }
 
+// Orca: whether a filament variant has a key beyond its nozzle type, so it is not the base of that type.
+static bool filament_variant_has_keys(const DynamicPrintConfig &config, int column)
+{
+    const auto *diameters = config.option<ConfigOptionFloats>("filament_variant_nozzle_diameter");
+    const auto *printers  = config.option<ConfigOptionStrings>("filament_variant_printer");
+    const auto *colours   = config.option<ConfigOptionStrings>("filament_variant_colour");
+    return (diameters && column < int(diameters->size()) && diameters->get_at(column) > 0.) ||
+           (printers && column < int(printers->size()) && !printers->get_at(column).empty()) ||
+           (colours && column < int(colours->size()) && !colours->get_at(column).empty());
+}
+
+void Tab::update_filament_variant_buttons()
+{
+    if (m_remove_variant_btn == nullptr || m_variant_combo == nullptr)
+        return;
+    m_remove_variant_btn->Enable(filament_variant_has_keys(*m_config, std::max(0, m_variant_combo->GetSelection())));
+}
+
+void Tab::add_filament_variant()
+{
+    const auto *variants = m_config->option<ConfigOptionStrings>("filament_extruder_variant");
+    if (variants == nullptr || variants->empty() || m_variant_combo == nullptr)
+        return;
+    const size_t count  = variants->size();
+    const size_t source = size_t(std::clamp(m_variant_combo->GetSelection(), 0, int(count) - 1));
+    const std::string nozzle_type = variants->get_at(source);
+
+    // The printer's nozzle diameters, for any printer or only this printer's model, without those the selected
+    // variant's nozzle type already has.
+    const DynamicPrintConfig &printer   = m_preset_bundle->printers.get_edited_preset().config;
+    const auto               *diameters = printer.option<ConfigOptionFloats>("nozzle_diameter");
+    const auto               *model_opt = printer.option<ConfigOptionString>("printer_model");
+    const std::string         model     = model_opt ? model_opt->value : std::string();
+    const auto *variant_diameters = m_config->option<ConfigOptionFloats>("filament_variant_nozzle_diameter");
+    const auto *variant_printers  = m_config->option<ConfigOptionStrings>("filament_variant_printer");
+    auto exists = [&](double diameter, const std::string &printer_model) {
+        for (size_t column = 0; column < count; ++column)
+            if (variants->get_at(column) == nozzle_type && variant_diameters && column < variant_diameters->size() &&
+                std::abs(variant_diameters->get_at(column) - diameter) < EPSILON && variant_printers &&
+                column < variant_printers->size() && variant_printers->get_at(column) == printer_model)
+                return true;
+        return false;
+    };
+    std::set<double> printer_diameters;
+    if (diameters != nullptr)
+        printer_diameters.insert(diameters->values.begin(), diameters->values.end());
+    struct Choice { double diameter; std::string printer_model; };
+    std::vector<Choice> choices;
+    wxMenu menu;
+    std::vector<std::string> printer_models{std::string()};
+    if (!model.empty())
+        printer_models.push_back(model);
+    for (double diameter : printer_diameters)
+        for (const std::string &printer_model : printer_models) {
+            if (exists(diameter, printer_model))
+                continue;
+            menu.Append(wxID_HIGHEST + 1 + int(choices.size()),
+                        printer_model.empty() ? wxString::Format(_L("%s mm nozzle"), wxString::Format("%g", diameter)) :
+                                                wxString::Format(_L("%s mm nozzle, %s only"), wxString::Format("%g", diameter), from_u8(printer_model)));
+            choices.push_back({diameter, printer_model});
+        }
+    if (choices.empty()) {
+        menu.Append(wxID_ANY, _L("Every nozzle of this printer already has a variant"))->Enable(false);
+    }
+    const int id = m_add_variant_btn->GetPopupMenuSelectionFromUser(menu, wxPoint(0, m_add_variant_btn->GetSize().GetHeight()));
+    if (id <= wxID_HIGHEST || id > wxID_HIGHEST + int(choices.size()))
+        return;
+    const Choice &choice = choices[id - wxID_HIGHEST - 1];
+
+    // A copy of the selected variant's values in a new last column, keyed on the chosen nozzle.
+    DynamicPrintConfig config = *m_config;
+    for (const std::string &key : filament_options_with_variant) {
+        auto *opt = dynamic_cast<ConfigOptionVectorBase *>(config.option(key));
+        if (opt == nullptr || opt->empty())
+            continue;
+        std::unique_ptr<ConfigOption> values(opt->clone());
+        const size_t from = std::min(source, opt->size() - 1);
+        if (opt->size() < count)
+            opt->resize(count);
+        opt->resize(count + 1);
+        opt->set_at(values.get(), count, from);
+    }
+    config.option<ConfigOptionFloats>("filament_variant_nozzle_diameter", true)->values.resize(count + 1, 0.);
+    config.option<ConfigOptionStrings>("filament_variant_printer", true)->values.resize(count + 1);
+    config.option<ConfigOptionStrings>("filament_variant_colour", true)->values.resize(count + 1);
+    config.option<ConfigOptionFloats>("filament_variant_nozzle_diameter")->values[count] = choice.diameter;
+    config.option<ConfigOptionStrings>("filament_variant_printer")->values[count]        = choice.printer_model;
+    config.option<ConfigOptionStrings>("filament_variant_colour")->values[count]         = std::string();
+    load_config(config);
+    update_extruder_variants();
+    m_variant_combo->SetSelection(int(count));
+    switch_excluder(int(count));
+    update_filament_variant_buttons();
+    update_changed_ui();
+}
+
+void Tab::remove_filament_variant()
+{
+    const auto *variants = m_config->option<ConfigOptionStrings>("filament_extruder_variant");
+    if (variants == nullptr || m_variant_combo == nullptr)
+        return;
+    const size_t count  = variants->size();
+    const int    column = m_variant_combo->GetSelection();
+    if (column < 0 || column >= int(count) || !filament_variant_has_keys(*m_config, column))
+        return;
+    DynamicPrintConfig config = *m_config;
+    for (const std::string &key : filament_options_with_variant) {
+        auto *opt = dynamic_cast<ConfigOptionVectorBase *>(config.option(key));
+        if (opt == nullptr || opt->size() != count)
+            continue;
+        std::unique_ptr<ConfigOption> values(opt->clone());
+        for (size_t to = size_t(column); to + 1 < count; ++to)
+            opt->set_at(values.get(), to, to + 1);
+        opt->resize(count - 1);
+    }
+    load_config(config);
+    update_extruder_variants();
+    m_variant_combo->SetSelection(0);
+    switch_excluder(0);
+    update_filament_variant_buttons();
+    update_changed_ui();
+}
+
 std::vector<wxString> Tab::generate_extruder_options()
 {
     std::vector<wxString> options;
@@ -9181,6 +9317,17 @@ std::vector<wxString> Tab::generate_extruder_options()
                 }
             }
             options.push_back(wxString::Format("%s %s", _L(drive), short_nozzle_volume_name(nozzle)));
+            // Orca: name the variant's keys beyond the nozzle type.
+            const int   column    = int(options.size()) - 1;
+            const auto *diameters = m_config->option<ConfigOptionFloats>("filament_variant_nozzle_diameter");
+            const auto *printers  = m_config->option<ConfigOptionStrings>("filament_variant_printer");
+            const auto *colours   = m_config->option<ConfigOptionStrings>("filament_variant_colour");
+            if (diameters && column < int(diameters->size()) && diameters->get_at(column) > 0.)
+                options.back() += wxString::Format(" · %g", diameters->get_at(column));
+            if (printers && column < int(printers->size()) && !printers->get_at(column).empty())
+                options.back() += " · " + from_u8(printers->get_at(column));
+            if (colours && column < int(colours->size()) && !colours->get_at(column).empty())
+                options.back() += " · " + from_u8(colours->get_at(column));
         }
         return options;
     }
@@ -9349,7 +9496,8 @@ void Tab::update_variant_sizer_visibility()
 {
     if (!m_variant_sizer)
         return;
-    const bool show = variant_switch_active() && m_active_page && !m_active_page->m_opt_id_map.empty();
+    // Orca: the filament tab keeps the row for a single-variant filament too, for its Add nozzle variant button.
+    const bool show = (variant_switch_active() || m_variant_combo != nullptr) && m_active_page && !m_active_page->m_opt_id_map.empty();
     m_main_sizer->Show(m_variant_sizer, show);
     if (m_extruder_sync) {
         m_extruder_sync->Show(show);

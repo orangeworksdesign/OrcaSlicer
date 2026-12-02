@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include "libslic3r.h"
 #include <boost/algorithm/string/predicate.hpp>
+#include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/constants.hpp>
 #include <limits>
 #include <memory>
@@ -164,7 +165,8 @@ int extruder_for_filament_slot(const DynamicPrintConfig& config, size_t filament
 {
     const auto *nozzles = config.option<ConfigOptionFloats>("nozzle_diameter");
     const size_t num_nozzles = nozzles != nullptr ? nozzles->size() : 1;
-    if (num_nozzles <= 1 || config.opt_bool("single_extruder_multi_material"))
+    const auto *semm = config.option<ConfigOptionBool>("single_extruder_multi_material");
+    if (num_nozzles <= 1 || (semm != nullptr && semm->value))
         return 0;
     // A filament per tool, unless there are more filaments than tools and a map assigns them.
     const auto *filaments = config.option<ConfigOptionStrings>("filament_type");
@@ -6792,6 +6794,29 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionStrings { "Direct Drive Standard" });
     def->cli = ConfigOptionDef::nocli;
 
+    // Orca: what each of the filament's variants (filament_extruder_variant) is for beyond the nozzle type. An empty
+    // key (0 / "") matches anything; see FilamentVariantContext.
+    def = this->add("filament_variant_nozzle_diameter", coFloats);
+    // internal use only, don't need translation
+    def->label = "Filament variant nozzle diameter";
+    def->tooltip = "Nozzle diameter each filament variant is for, 0 for any.";
+    def->set_default_value(new ConfigOptionFloats { 0. });
+    def->cli = ConfigOptionDef::nocli;
+
+    def = this->add("filament_variant_printer", coStrings);
+    // internal use only, don't need translation
+    def->label = "Filament variant printer";
+    def->tooltip = "Printer model each filament variant is for, empty for any.";
+    def->set_default_value(new ConfigOptionStrings { "" });
+    def->cli = ConfigOptionDef::nocli;
+
+    def = this->add("filament_variant_colour", coStrings);
+    // internal use only, don't need translation
+    def->label = "Filament variant colour";
+    def->tooltip = "Filament colour each filament variant is for, empty for any.";
+    def->set_default_value(new ConfigOptionStrings { "" });
+    def->cli = ConfigOptionDef::nocli;
+
     def = this->add("filament_self_index", coInts);
     // internal use only, don't need translation
     def->label = "Filament self index";
@@ -10594,6 +10619,10 @@ std::set<std::string> filament_options_with_variant = {
     "filament_preheat_temperature_delta",
     //"filament_extruder_id",
     "filament_extruder_variant",
+    // Orca: the variant keys beyond the nozzle type
+    "filament_variant_nozzle_diameter",
+    "filament_variant_printer",
+    "filament_variant_colour",
     "filament_retraction_length",
     "filament_z_hop",
     "filament_z_hop_types",
@@ -11257,7 +11286,41 @@ bool DynamicPrintConfig::support_different_extruders(int& extruder_count) const
     return (variant_set.size() > 1);
 }
 
-int DynamicPrintConfig::get_index_for_extruder(int extruder_or_filament_id, std::string id_name, ExtruderType extruder_type, NozzleVolumeType nozzle_volume_type, std::string variant_name, unsigned int stride) const
+int DynamicPrintConfig::filament_variant_specificity(int variant_index, const FilamentVariantContext &context) const
+{
+    // An index past a key's values (a filament from before the keys existed) reads as "any".
+    auto string_key = [this, variant_index](const char *key) {
+        const auto *opt = this->option<ConfigOptionStrings>(key);
+        return opt != nullptr && variant_index < int(opt->size()) ? opt->get_at(variant_index) : std::string();
+    };
+    // Colours match exactly, as #RRGGBB; an alpha channel is ignored.
+    auto rgb = [](std::string colour) {
+        if (!colour.empty() && colour.front() == '#')
+            colour.erase(0, 1);
+        return boost::to_upper_copy(colour.substr(0, 6));
+    };
+    int specificity = 0;
+    if (const auto *diameters = this->option<ConfigOptionFloats>("filament_variant_nozzle_diameter");
+        diameters != nullptr && variant_index < int(diameters->size()) && diameters->get_at(variant_index) > 0.) {
+        if (std::abs(diameters->get_at(variant_index) - context.nozzle_diameter) > EPSILON)
+            return -1;
+        ++specificity;
+    }
+    if (const std::string printer = string_key("filament_variant_printer"); !printer.empty()) {
+        if (!boost::iequals(printer, context.printer_model))
+            return -1;
+        ++specificity;
+    }
+    if (const std::string colour = string_key("filament_variant_colour"); !colour.empty()) {
+        if (rgb(colour) != rgb(context.colour))
+            return -1;
+        ++specificity;
+    }
+    return specificity;
+}
+
+int DynamicPrintConfig::get_index_for_extruder(int extruder_or_filament_id, std::string id_name, ExtruderType extruder_type, NozzleVolumeType nozzle_volume_type, std::string variant_name, unsigned int stride,
+                                               const FilamentVariantContext *variant_context) const
 {
     int ret = -1;
 
@@ -11291,22 +11354,25 @@ int DynamicPrintConfig::get_index_for_extruder(int extruder_or_filament_id, std:
         if (nozzle_volume_type == nvtHybrid)
             nozzle_volume_type = nvtStandard;
         std::string extruder_variant = get_extruder_variant_string(extruder_type, nozzle_volume_type);
+        // Orca: the first match is the base of the nozzle type; with a context, a more specific match replaces it.
+        int best_specificity = 0;
         for (int index = 0; index < v_size; index++)
         {
             const std::string variant = variant_opt->get_at(index);
-            if (extruder_variant == variant) {
-                if (id_opt) {
-                    const int id = has_complete_id_map ? id_opt->get_at(index) : generated_extruder_id(index);
-                    if (id == extruder_or_filament_id) {
-                        ret = index * stride;
-                        break;
-                    }
-                }
-                else {
-                    ret = index * stride;
-                    break;
-                }
-
+            if (extruder_variant != variant)
+                continue;
+            if (id_opt) {
+                const int id = has_complete_id_map ? id_opt->get_at(index) : generated_extruder_id(index);
+                if (id != extruder_or_filament_id)
+                    continue;
+            }
+            if (ret < 0)
+                ret = index * stride;
+            if (variant_context == nullptr)
+                break;
+            if (const int specificity = filament_variant_specificity(index, *variant_context); specificity > best_specificity) {
+                best_specificity = specificity;
+                ret              = index * stride;
             }
         }
     }
@@ -12090,7 +12156,16 @@ std::vector<int> DynamicPrintConfig::update_values_to_printer_extruders(DynamicP
         }
 
         //variant index
-        variant_index[0] = get_index_for_extruder(extruder_id, id_name, extruder_type, nozzle_volume_type, variant_name);
+        // Orca: a filament's variant also follows the tool's nozzle diameter, the printer and the filament's colour.
+        FilamentVariantContext context;
+        if (const auto *diameters = printer_config.option<ConfigOptionFloats>("nozzle_diameter"); diameters != nullptr && !diameters->empty())
+            context.nozzle_diameter = diameters->get_at(extruder_id - 1);
+        if (const auto *model = printer_config.option<ConfigOptionString>("printer_model"))
+            context.printer_model = model->value;
+        if (const auto *colours = this->option<ConfigOptionStrings>("filament_colour"); colours != nullptr && !colours->empty())
+            context.colour = colours->get_at(0);
+        variant_index[0] = get_index_for_extruder(extruder_id, id_name, extruder_type, nozzle_volume_type, variant_name, 1,
+                                                  variant_name == "filament_extruder_variant" ? &context : nullptr);
 
         if (variant_index[0] < 0) {
             BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << boost::format(", Line %1%: could not found extruder_type %2%, nozzle_volume_type %3%, for filament")
@@ -12330,7 +12405,18 @@ void DynamicPrintConfig::update_values_to_printer_extruders_for_multiple_filamen
             }
 
             //variant index
-            variant_index[f_index] = get_index_for_extruder(f_index+1, id_name, extruder_type, nozzle_volume_type, variant_name);
+            // Orca: a filament's variant also follows its tool's nozzle diameter, the printer and the slot's colour. The
+            // tool is the one that prints the slot (on a toolchanger, filament N on tool N), not filament_map, which only
+            // Bambu printers set.
+            FilamentVariantContext context;
+            if (const auto *diameters = printer_config.option<ConfigOptionFloats>("nozzle_diameter"); diameters != nullptr && !diameters->empty())
+                context.nozzle_diameter = diameters->get_at(extruder_for_filament_slot(printer_config, f_index));
+            if (const auto *model = printer_config.option<ConfigOptionString>("printer_model"))
+                context.printer_model = model->value;
+            if (const auto *colours = this->option<ConfigOptionStrings>("filament_colour"); colours != nullptr && !colours->empty())
+                context.colour = colours->get_at(f_index);
+            variant_index[f_index] = get_index_for_extruder(f_index+1, id_name, extruder_type, nozzle_volume_type, variant_name, 1,
+                                                            variant_name == "filament_extruder_variant" ? &context : nullptr);
             if (variant_index[f_index] < 0) {
                 // Orca: a filament need not define every extruder variant (a Direct Drive filament on a
                 // Bowden printer), so this is not an invalid state: the filament's first variant is used.
@@ -12432,7 +12518,15 @@ void DynamicPrintConfig::update_filament_config_values_for_multiple_extruders(Dy
     }
 
     auto resolve_slot = [&](int f_index, ExtruderType extruder_type, NozzleVolumeType nozzle_volume_type, int extruder_id_1based) {
-        int param_index = get_index_for_extruder(f_index + 1, id_name, extruder_type, nozzle_volume_type, variant_name);
+        FilamentVariantContext context;
+        if (const auto *diameters = printer_config.option<ConfigOptionFloats>("nozzle_diameter"); diameters != nullptr && !diameters->empty())
+            context.nozzle_diameter = diameters->get_at(extruder_id_1based - 1);
+        if (const auto *model = printer_config.option<ConfigOptionString>("printer_model"))
+            context.printer_model = model->value;
+        if (const auto *colours = this->option<ConfigOptionStrings>("filament_colour"); colours != nullptr && !colours->empty())
+            context.colour = colours->get_at(f_index);
+        int param_index = get_index_for_extruder(f_index + 1, id_name, extruder_type, nozzle_volume_type, variant_name, 1,
+                                                 variant_name == "filament_extruder_variant" ? &context : nullptr);
         if (param_index < 0) {
             BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << boost::format(", Line %1%: could not found extruder_type %2%, nozzle_volume_type %3%, filament_index %4%, extruder index %5%")
                 %__LINE__ %s_keys_names_ExtruderType[extruder_type] % s_keys_names_NozzleVolumeType[nozzle_volume_type] % (f_index+1) %extruder_id_1based;
@@ -12714,6 +12808,56 @@ void DynamicPrintConfig::update_diff_values_to_child_config(DynamicPrintConfig& 
 
     int cur_variant_count = cur_extruder_variants.size();
     int target_variant_count = target_extruder_variants.size();
+
+    // Orca: a filament with variants keyed on nozzle diameter, printer or colour has columns its parent does not, so
+    // the parent's layout would drop them. The child's layout wins: its stored values are its own, and a variant option
+    // it does not store takes the parent's value for the same nozzle type.
+    if (extruder_variant_name == "filament_extruder_variant" && target_variant_count > 0) {
+        auto keyed = [&new_config](const char *key) {
+            const auto *opt = dynamic_cast<const ConfigOptionVectorBase *>(new_config.option(key));
+            if (opt == nullptr)
+                return false;
+            if (const auto *floats = dynamic_cast<const ConfigOptionFloats *>(opt))
+                return std::any_of(floats->values.begin(), floats->values.end(), [](double v) { return v > 0.; });
+            const auto *strings = dynamic_cast<const ConfigOptionStrings *>(opt);
+            return strings != nullptr && std::any_of(strings->values.begin(), strings->values.end(), [](const std::string &v) { return !v.empty(); });
+        };
+        if (keyed("filament_variant_nozzle_diameter") || keyed("filament_variant_printer") || keyed("filament_variant_colour")) {
+            std::vector<int> parent_column(target_variant_count, 0);
+            for (int column = 0; column < target_variant_count; ++column)
+                if (auto it = std::find(cur_extruder_variants.begin(), cur_extruder_variants.end(), target_extruder_variants[column]);
+                    it != cur_extruder_variants.end())
+                    parent_column[column] = int(it - cur_extruder_variants.begin());
+            for (const std::string &key : key_set1) {
+                auto *opt = dynamic_cast<ConfigOptionVectorBase *>(this->option(key));
+                if (opt == nullptr || new_config.has(key) || opt->empty())
+                    continue;
+                std::unique_ptr<ConfigOption> parent(opt->clone());
+                const size_t parent_size = opt->size();
+                opt->resize(size_t(target_variant_count));
+                for (int column = 0; column < target_variant_count; ++column)
+                    opt->set_at(parent.get(), size_t(column), std::min(size_t(parent_column[column]), parent_size - 1));
+            }
+            for (const std::string &key : new_config.keys()) {
+                ConfigOption *opt = this->option(key, true);
+                if (opt == nullptr)
+                    continue;
+                // A saved child stores nil for a column that inherits; it takes the parent's value for the same
+                // nozzle type. An override's nil means "disabled" and stays.
+                std::unique_ptr<ConfigOption> parent(opt->clone());
+                opt->set(new_config.option(key));
+                auto *vec        = dynamic_cast<ConfigOptionVectorBase *>(opt);
+                auto *parent_vec = dynamic_cast<const ConfigOptionVectorBase *>(parent.get());
+                if (vec == nullptr || parent_vec == nullptr || parent_vec->empty() || key_set1.count(key) == 0 ||
+                    is_filament_extruder_override_key(key))
+                    continue;
+                for (size_t column = 0; column < vec->size() && column < size_t(target_variant_count); ++column)
+                    if (vec->is_nil(column))
+                        vec->set_at(parent_vec, column, std::min(size_t(parent_column[column]), parent_vec->size() - 1));
+            }
+            return;
+        }
+    }
 
     if (cur_variant_count > 0)
         variant_index.resize(cur_variant_count, -1);
