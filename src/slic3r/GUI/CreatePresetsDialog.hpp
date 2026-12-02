@@ -1,6 +1,8 @@
 #ifndef slic3r_CreatePresetsDialog_hpp_
 #define slic3r_CreatePresetsDialog_hpp_
 
+#include <wx/listbox.h>
+#include <memory>
 #include "libslic3r/Preset.hpp"
 #include "wxExtensions.hpp"
 #include "GUI_Utils.hpp"
@@ -99,6 +101,31 @@ private:
     wxBoxSizer *                                                     m_scrolled_sizer               = nullptr;
     wxStaticText *                                                   m_filament_preset_text         = nullptr;
 
+    // Orca: search SpoolmanDB (github.com/Donkie/SpoolmanDB) for the spool to create, filling in vendor, type and
+    // subtype, and on Create its recommended temperatures and density. The database is fetched when the dialog opens
+    // and kept in the data directory for use offline.
+public:
+    struct SpoolmanLine
+    {
+        std::string manufacturer, material, line;
+        int         extruder_temp = 0, extruder_temp_min = 0, extruder_temp_max = 0, bed_temp = 0;
+        double      density = 0., diameter = 0.;
+        int         colours = 0;
+    };
+private:
+    wxBoxSizer *create_spoolman_item();
+    void        load_spoolman(const std::string &json_text);
+    void        update_spoolman_results();
+    void        pick_spoolman(size_t line_idx);
+    void        apply_spoolman(DynamicPrintConfig &config, const std::string &vendor, const std::string &type, const std::string &subtype) const;
+
+    std::vector<SpoolmanLine>                                        m_spoolman_lines;
+    std::vector<size_t>                                              m_spoolman_shown;  // m_spoolman_lines index of each result
+    int                                                              m_spoolman_pick    = -1;
+    TextInput *                                                      m_spoolman_search  = nullptr;
+    wxListBox *                                                      m_spoolman_results = nullptr;
+    wxStaticText *                                                   m_spoolman_status  = nullptr;
+    std::shared_ptr<bool>                                            m_alive            = std::make_shared<bool>(true);
 };
 
 class CreatePrinterPresetDialog : public DPIDialog

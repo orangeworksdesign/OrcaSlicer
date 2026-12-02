@@ -1,4 +1,9 @@
 #include "CreatePresetsDialog.hpp"
+#include "slic3r/Utils/Http.hpp"
+#include "slic3r/GUI/format.hpp"
+#include <boost/algorithm/string.hpp>
+#include <boost/nowide/fstream.hpp>
+#include <unordered_set>
 #include <algorithm>
 #include <any>
 #include <boost/algorithm/string/trim.hpp>
@@ -736,6 +741,8 @@ CreateFilamentPresetDialog::CreateFilamentPresetDialog(wxWindow *parent)
     m_main_sizer->Add(m_line_top, 0, wxEXPAND, 0);
     m_main_sizer->Add(0, 0, 0, wxTOP, FromDIP(5));
 
+    m_main_sizer->Add(create_spoolman_item(), 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(5));
+
     wxStaticText *basic_information = new wxStaticText(this, wxID_ANY, _L("Basic Information"));
     basic_information->SetFont(Label::Head_16);
     m_main_sizer->Add(basic_information, 0, wxLEFT, FromDIP(10));
@@ -771,6 +778,313 @@ CreateFilamentPresetDialog::~CreateFilamentPresetDialog()
             p = nullptr;
         }
     }
+}
+
+// Orca: SpoolmanDB search ---------------------------------------------------------------------------------------------
+
+namespace {
+
+const char *SPOOLMAN_DB_URL = "https://donkie.github.io/SpoolmanDB/filaments.json";
+
+boost::filesystem::path spoolman_cache_path() { return boost::filesystem::path(data_dir()) / "spoolmandb" / "filaments.json"; }
+
+std::vector<std::string> split_words(const std::string &text)
+{
+    std::vector<std::string> words;
+    std::istringstream       in(text);
+    for (std::string word; in >> word;)
+        words.emplace_back(word);
+    return words;
+}
+
+std::string join_words(const std::vector<std::string> &words, size_t begin, size_t end)
+{
+    std::string out;
+    for (size_t i = begin; i < end; ++i)
+        out += (out.empty() ? "" : " ") + words[i];
+    return out;
+}
+
+// The product line of spools listed one per colour, from what their names share: the database writes a line as
+// "<line> <colour>" or "<colour> <line>". A spool alone keeps its whole name.
+std::string common_line(const std::vector<std::vector<std::string>> &names)
+{
+    if (names.size() == 1)
+        return join_words(names.front(), 0, names.front().size());
+    auto same_word = [](const std::string &a, const std::string &b) { return boost::iequals(a, b); };
+    size_t prefix = names.front().size();
+    size_t suffix = names.front().size();
+    for (const auto &name : names) {
+        size_t p = 0;
+        while (p < std::min(prefix, name.size()) && same_word(name[p], names.front()[p]))
+            ++p;
+        prefix = p;
+        size_t s = 0;
+        while (s < std::min(suffix, name.size()) &&
+               same_word(name[name.size() - 1 - s], names.front()[names.front().size() - 1 - s]))
+            ++s;
+        suffix = s;
+    }
+    // A line shared by every name would leave no colour: then the names are the same and that is the line.
+    if (prefix >= names.front().size() || suffix >= names.front().size())
+        return join_words(names.front(), 0, names.front().size());
+    if (prefix >= suffix)
+        return join_words(names.front(), 0, prefix);
+    return join_words(names.front(), names.front().size() - suffix, names.front().size());
+}
+
+std::vector<CreateFilamentPresetDialog::SpoolmanLine> spoolman_lines_from_json(const std::string &text)
+{
+    std::vector<CreateFilamentPresetDialog::SpoolmanLine> lines;
+    const json all = json::parse(text, nullptr, false);
+    if (! all.is_array())
+        return lines;
+
+    auto str = [](const json &j, const char *key) { return j.contains(key) && j[key].is_string() ? j[key].get<std::string>() : std::string(); };
+    auto num = [](const json &j, const char *key) { return j.contains(key) && j[key].is_number() ? j[key].get<double>() : 0.; };
+    auto range = [](const json &j, const char *key, int idx) {
+        return j.contains(key) && j[key].is_array() && j[key].size() > size_t(idx) && j[key][idx].is_number() ? j[key][idx].get<int>() : 0;
+    };
+
+    // Spools of one line share all but their colour, so they are grouped on everything else first, then by the first
+    // word of the name, which separates lines that share their settings ("Matte ..." and "Silk ...").
+    std::map<std::string, std::vector<const json *>> groups;
+    for (const json &spool : all) {
+        if (! spool.is_object())
+            continue;
+        std::ostringstream key;
+        key << str(spool, "manufacturer") << '|' << str(spool, "material") << '|' << str(spool, "finish") << '|' << str(spool, "pattern") << '|'
+            << num(spool, "extruder_temp") << '|' << num(spool, "bed_temp") << '|' << num(spool, "density") << '|' << num(spool, "diameter");
+        const std::vector<std::string> words = split_words(str(spool, "name"));
+        groups[key.str() + '|' + (words.size() > 1 ? boost::to_lower_copy(words.front()) : std::string())].push_back(&spool);
+    }
+    for (const auto &[key, spools] : groups) {
+        const json &first = *spools.front();
+        std::vector<std::vector<std::string>> names;
+        for (const json *spool : spools)
+            names.emplace_back(split_words(str(*spool, "name")));
+        CreateFilamentPresetDialog::SpoolmanLine line;
+        line.manufacturer      = str(first, "manufacturer");
+        line.material          = str(first, "material");
+        line.line              = common_line(names);
+        line.extruder_temp     = int(num(first, "extruder_temp"));
+        line.extruder_temp_min = range(first, "extruder_temp_range", 0);
+        line.extruder_temp_max = range(first, "extruder_temp_range", 1);
+        line.bed_temp          = int(num(first, "bed_temp"));
+        line.density           = num(first, "density");
+        line.diameter          = num(first, "diameter");
+        line.colours           = int(spools.size());
+        if (! line.manufacturer.empty() && ! line.material.empty())
+            lines.emplace_back(std::move(line));
+    }
+    std::sort(lines.begin(), lines.end(), [](const auto &a, const auto &b) {
+        return std::tie(a.manufacturer, a.material, a.line) < std::tie(b.manufacturer, b.material, b.line);
+    });
+    return lines;
+}
+
+// The filament type of a SpoolmanDB material: itself when it is one, else without a "+" or a hardness ("PLA+",
+// "TPU-95A"), else its first part.
+std::string spoolman_type(const std::string &material, const std::unordered_set<std::string> &types)
+{
+    std::string m = boost::to_upper_copy(material);
+    for (const std::string &candidate : { m, boost::replace_all_copy(m, "+", ""), m.substr(0, m.find_first_of("-+ ")) })
+        for (const std::string &type : types)
+            if (boost::iequals(type, candidate))
+                return type;
+    return {};
+}
+
+} // namespace
+
+wxBoxSizer *CreateFilamentPresetDialog::create_spoolman_item()
+{
+    auto *sizer = new wxBoxSizer(wxVERTICAL);
+
+    auto *title = new wxStaticText(this, wxID_ANY, _L("Search SpoolmanDB"));
+    title->SetFont(Label::Head_16);
+    sizer->Add(title, 0, wxLEFT | wxTOP, FromDIP(5));
+
+    m_spoolman_search = new TextInput(this, wxEmptyString, wxEmptyString, wxEmptyString, wxDefaultPosition, wxSize(FromDIP(560), -1), wxTE_PROCESS_ENTER);
+    m_spoolman_search->GetTextCtrl()->SetHint(_L("Brand, material, line, e.g. \"snapmaker pla matte\""));
+    m_spoolman_search->GetTextCtrl()->Bind(wxEVT_TEXT, [this](wxCommandEvent &e) {
+        update_spoolman_results();
+        e.Skip();
+    });
+    sizer->Add(m_spoolman_search, 0, wxEXPAND | wxALL, FromDIP(5));
+
+    m_spoolman_results = new wxListBox(this, wxID_ANY, wxDefaultPosition, wxSize(FromDIP(560), FromDIP(140)));
+    m_spoolman_results->Bind(wxEVT_LISTBOX, [this](wxCommandEvent &e) {
+        const int sel = m_spoolman_results->GetSelection();
+        if (sel >= 0 && size_t(sel) < m_spoolman_shown.size())
+            pick_spoolman(m_spoolman_shown[size_t(sel)]);
+        e.Skip();
+    });
+    sizer->Add(m_spoolman_results, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(5));
+
+    m_spoolman_status = new wxStaticText(this, wxID_ANY, wxEmptyString);
+    m_spoolman_status->SetForegroundColour(wxColour("#6B6B6B"));
+    m_spoolman_status->SetFont(::Label::Body_12);
+    sizer->Add(m_spoolman_status, 0, wxEXPAND | wxALL, FromDIP(5));
+
+    // The saved copy first, so the search works at once and offline; then the latest one.
+    const boost::filesystem::path cache = spoolman_cache_path();
+    if (boost::filesystem::exists(cache)) {
+        boost::nowide::ifstream in(cache.string(), std::ios::binary);
+        std::stringstream       text;
+        text << in.rdbuf();
+        load_spoolman(text.str());
+    }
+    m_spoolman_status->SetLabel(m_spoolman_lines.empty() ? _L("Downloading the filament database...") :
+                                                           _L("Using the saved filament database, checking for a newer one..."));
+    std::weak_ptr<bool> alive = m_alive;
+    Http::get(SPOOLMAN_DB_URL)
+        .timeout_connect(10)
+        .timeout_max(120)
+        .on_complete([this, alive, cache](std::string body, unsigned status) {
+            if (status != 200 || body.size() < 1000)
+                return;
+            try {
+                boost::filesystem::create_directories(cache.parent_path());
+                boost::nowide::ofstream out(cache.string(), std::ios::binary | std::ios::trunc);
+                out << body;
+            } catch (const std::exception &err) {
+                BOOST_LOG_TRIVIAL(warning) << "SpoolmanDB: could not save " << cache.string() << ": " << err.what();
+            }
+            wxTheApp->CallAfter([this, alive, body = std::move(body)]() {
+                if (alive.expired())
+                    return;
+                load_spoolman(body);
+                update_spoolman_results();
+            });
+        })
+        .on_error([this, alive](std::string, std::string error, unsigned) {
+            BOOST_LOG_TRIVIAL(warning) << "SpoolmanDB: download failed: " << error;
+            wxTheApp->CallAfter([this, alive]() {
+                if (alive.expired())
+                    return;
+                m_spoolman_status->SetLabel(m_spoolman_lines.empty() ? _L("The filament database could not be downloaded.") :
+                                                                       _L("Offline: using the saved filament database."));
+            });
+        })
+        .perform();
+
+    return sizer;
+}
+
+void CreateFilamentPresetDialog::load_spoolman(const std::string &json_text)
+{
+    std::vector<SpoolmanLine> lines = spoolman_lines_from_json(json_text);
+    if (lines.empty())
+        return;
+    m_spoolman_lines = std::move(lines);
+    m_spoolman_pick  = -1;
+    if (m_spoolman_status)
+        m_spoolman_status->SetLabel(format_wxstr(_L("%1% product lines in the filament database."), m_spoolman_lines.size()));
+}
+
+void CreateFilamentPresetDialog::update_spoolman_results()
+{
+    if (! m_spoolman_results)
+        return;
+    const std::vector<std::string> query = split_words(boost::to_lower_copy(into_u8(m_spoolman_search->GetTextCtrl()->GetValue())));
+    m_spoolman_shown.clear();
+    wxArrayString items;
+    if (! query.empty()) {
+        for (size_t i = 0; i < m_spoolman_lines.size() && m_spoolman_shown.size() < 200; ++i) {
+            const SpoolmanLine &line = m_spoolman_lines[i];
+            const std::string   text = boost::to_lower_copy(line.manufacturer + " " + line.material + " " + line.line);
+            if (std::all_of(query.begin(), query.end(), [&text](const std::string &word) { return text.find(word) != std::string::npos; })) {
+                m_spoolman_shown.push_back(i);
+                wxString item = from_u8(line.manufacturer + "  ·  " + line.material + (line.line.empty() ? "" : "  ·  " + line.line));
+                if (line.extruder_temp > 0 || line.bed_temp > 0)
+                    item += wxString::Format("  ·  %d / %d °C", line.extruder_temp, line.bed_temp);
+                if (line.diameter > 0. && std::abs(line.diameter - 1.75) > 0.01)
+                    item += wxString::Format("  ·  %.2f mm", line.diameter);
+                if (line.colours > 1)
+                    item += "  ·  " + format_wxstr(_L_PLURAL("%1% colour", "%1% colours", line.colours), line.colours);
+                items.Add(item);
+            }
+        }
+    }
+    m_spoolman_results->Set(items);
+}
+
+void CreateFilamentPresetDialog::pick_spoolman(size_t line_idx)
+{
+    if (line_idx >= m_spoolman_lines.size())
+        return;
+    const SpoolmanLine &line = m_spoolman_lines[line_idx];
+    m_spoolman_pick          = int(line_idx);
+
+    // The vendor from the list when Orca knows it, else typed in.
+    const int vendor_idx = [&]() {
+        for (unsigned int i = 0; i < m_filament_vendor_combobox->GetCount(); ++i)
+            if (boost::iequals(into_u8(m_filament_vendor_combobox->GetString(i)), line.manufacturer))
+                return int(i);
+        return -1;
+    }();
+    const bool custom = vendor_idx < 0;
+    m_can_not_find_vendor_checkbox->SetValue(custom);
+    m_filament_vendor_combobox->Show(! custom);
+    m_filament_custom_vendor_input->Show(custom);
+    if (custom)
+        m_filament_custom_vendor_input->GetTextCtrl()->SetValue(from_u8(line.manufacturer));
+    else {
+        m_filament_vendor_combobox->SetSelection(vendor_idx);
+        m_filament_vendor_combobox->SetLabel(m_filament_vendor_combobox->GetString(vendor_idx));
+        m_filament_vendor_combobox->SetLabelColor(*wxBLACK);
+    }
+
+    const std::string type = spoolman_type(line.material, m_system_filament_types_set);
+    if (! type.empty()) {
+        const int type_idx = m_filament_type_combobox->FindString(from_u8(type));
+        if (type_idx >= 0) {
+            m_filament_type_combobox->SetSelection(type_idx);
+            m_filament_type_combobox->SetLabel(from_u8(type));
+            m_filament_type_combobox->SetLabelColor(*wxBLACK);
+        }
+    }
+    m_filament_serial_input->GetTextCtrl()->SetValue(from_u8(line.line));
+    m_spoolman_status->SetLabel(type.empty() ? format_wxstr(_L("No filament type matches \"%1%\"; please select one."), from_u8(line.material)) :
+                                               _L("Its recommended temperatures and density are applied on Create."));
+    Layout();
+    Fit();
+}
+
+void CreateFilamentPresetDialog::apply_spoolman(DynamicPrintConfig &config, const std::string &vendor, const std::string &type, const std::string &subtype) const
+{
+    if (m_spoolman_pick < 0 || size_t(m_spoolman_pick) >= m_spoolman_lines.size())
+        return;
+    const SpoolmanLine &line = m_spoolman_lines[size_t(m_spoolman_pick)];
+    // Only for the spool picked, not after its fields were changed to another filament.
+    if (! boost::iequals(vendor, line.manufacturer) || spoolman_type(line.material, m_system_filament_types_set) != type ||
+        ! boost::iequals(subtype, line.line))
+        return;
+    auto set_ints = [&config](const char *key, int value) {
+        if (value <= 0)
+            return;
+        if (auto *opt = dynamic_cast<ConfigOptionInts *>(config.option(key)))
+            std::fill(opt->values.begin(), opt->values.end(), value);
+        else if (auto *opt = dynamic_cast<ConfigOptionIntsNullable *>(config.option(key)))
+            std::fill(opt->values.begin(), opt->values.end(), value);
+    };
+    auto set_floats = [&config](const char *key, double value) {
+        if (value <= 0.)
+            return;
+        if (auto *opt = dynamic_cast<ConfigOptionFloats *>(config.option(key)))
+            std::fill(opt->values.begin(), opt->values.end(), value);
+    };
+    set_ints("nozzle_temperature", line.extruder_temp);
+    set_ints("nozzle_temperature_initial_layer", line.extruder_temp);
+    set_ints("nozzle_temperature_range_low", line.extruder_temp_min);
+    set_ints("nozzle_temperature_range_high", line.extruder_temp_max);
+    // The smooth and textured PEI and engineering plates; the cool plates keep the type's lower temperatures.
+    for (const char *key : { "hot_plate_temp", "hot_plate_temp_initial_layer", "textured_plate_temp", "textured_plate_temp_initial_layer",
+                             "eng_plate_temp", "eng_plate_temp_initial_layer" })
+        set_ints(key, line.bed_temp);
+    set_floats("filament_density", line.density);
+    set_floats("filament_diameter", line.diameter);
 }
 
 void CreateFilamentPresetDialog::on_dpi_changed(const wxRect &suggested_rect) {
@@ -1181,6 +1495,7 @@ wxWindow *CreateFilamentPresetDialog::create_dialog_buttons()
                     printers->values.clear();
                 if (auto *condition = preset.config.option<ConfigOptionString>("compatible_printers_condition"))
                     condition->value.clear();
+                apply_spoolman(preset.config, vendor_name, type_name, serial_name);
             },
             overwrite);
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": created filament " << filament_preset_name << " from " << base->name << ", id "
